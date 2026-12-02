@@ -106,7 +106,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 if (showLiveDetails && liveSection != section.Key.IsLive)
                 {
                     liveSection = section.Key.IsLive;
-                    text.AppendLine(section.Key.IsLive ? "\n🔴 <b>بازی‌های زنده</b>" : "\n📅 <b>برنامهٔ بازی‌های امروز</b>");
+                    text.AppendLine(section.Key.IsLive ? "\n🟢 <b>بازی‌های زنده</b>" : "\n📅 <b>برنامهٔ بازی‌های امروز</b>");
                 }
 
                 var name = HtmlEncode(PersianTeamNames.Translate(section.Key.CompetitionName));
@@ -115,7 +115,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 {
                     var matchLine = FormatMatchLine(row.Match);
                     var highlighted = section.Key.IsLive && withHighlights && row.Match.RecentEvents.Count > 0;
-                    var marker = section.Key.IsLive ? "🔴 " : "";
+                    var marker = section.Key.IsLive ? "🟢 " : "";
                     text.AppendLine(highlighted ? $"{marker}✨ {matchLine}" : marker + matchLine);
                     if (highlighted)
                         AppendHighlights(text, row.Match);
@@ -138,7 +138,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds, bool isLive = false)
     {
         var interval = ToPersianNumerals(Math.Max(1, liveRefreshSeconds).ToString());
-        var title = isLive ? "🔴 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
+        var title = isLive ? "🟢 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
         return $"{title}\n📅 {FormatDate(boardTime)}\n" +
             $"🔄 هنگام بازی، وضعیت مسابقه‌ها حدود هر {interval} ثانیه بررسی می‌شود.";
     }
