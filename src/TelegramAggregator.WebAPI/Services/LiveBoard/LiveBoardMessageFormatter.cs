@@ -25,7 +25,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var heading = new StringBuilder(FormatHeading(boardTime ?? DateTimeOffset.UtcNow, liveRefreshSeconds, hasLiveMatches));
         heading.AppendLine();
         if (lastFetch is { } fetchedAt)
-            heading.AppendLine($"🕒 آخرین به‌روزرسانی {FormatClock(fetchedAt)} به وقت تهران");
+            heading.AppendLine($"🕒 آخرین به‌روزرسانی {FormatClock(fetchedAt)}");
 
         if (refreshIncomplete)
             heading.AppendLine(matches.Count == 0
@@ -191,28 +191,32 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static void AppendHighlights(StringBuilder text, MatchDto match)
     {
         foreach (var e in match.RecentEvents.OrderBy(e => e.Minute))
+            AppendEvent(text, match, e, isNew: true);
+    }
+
+    private static void AppendEvent(StringBuilder text, MatchDto match, MatchEvent e, bool isNew = false)
+    {
+        var (icon, description) = e.Type switch
         {
-            var (icon, description) = e.Type switch
-            {
-                "goal" => ("⚽", "گل"),
-                "redcard" => ("🟥", "اخراج"),
-                "yellowcard" => ("🟨", "کارت زرد"),
-                "substitution" => ("🔁", "تعویض"),
-                "var" => ("📺", "بازبینی ویدئویی"),
-                "missedpenalty" => ("❌", "پنالتی از دست رفت"),
-                "shootoutgoal" => ("⚽", "پنالتی گل شد"),
-                "injury" => ("🩹", "مصدومیت"),
-                "score" => ("📣", "نتیجه تغییر کرد"),
-                "phase" => ("⏱", match.Status == MatchStatus.Live ? "بازی در جریان است" : FormatTimePart(match)),
-                _ => ("📣", "رویداد بازی")
-            };
-            var team = string.IsNullOrWhiteSpace(e.Team) ? "" : $" {EventTeam(e.Team, match)}";
-            var player = string.IsNullOrWhiteSpace(e.Player) ? "" : $" · {HtmlEncode(PersianTeamNames.Translate(e.Player))}";
-            if (e.Type == "substitution" && !string.IsNullOrWhiteSpace(e.OtherPlayer))
-                player += $" به‌جای {HtmlEncode(PersianTeamNames.Translate(e.OtherPlayer))}";
-            var minute = e.Minute > 0 ? $" · {ToPersianNumerals(e.DisplayMinute)}′" : "";
-            text.AppendLine($"{RightToLeft}{icon} <b>تازه · {description}{team}</b>{player}{minute}");
-        }
+            "goal" => ("⚽", "گل"),
+            "redcard" => ("🟥", "اخراج"),
+            "yellowcard" => ("🟨", "کارت زرد"),
+            "substitution" => ("🔁", "تعویض"),
+            "var" => ("📺", "بازبینی ویدئویی"),
+            "missedpenalty" => ("❌", "پنالتی از دست رفت"),
+            "shootoutgoal" => ("⚽", "پنالتی گل شد"),
+            "injury" => ("🩹", "مصدومیت"),
+            "score" => ("📣", "نتیجه تغییر کرد"),
+            "phase" => ("⏱", match.Status == MatchStatus.Live ? "بازی در جریان است" : FormatTimePart(match)),
+            _ => ("📣", "رویداد بازی")
+        };
+        var team = string.IsNullOrWhiteSpace(e.Team) ? "" : $" {EventTeam(e.Team, match)}";
+        var player = string.IsNullOrWhiteSpace(e.Player) ? "" : $" · {HtmlEncode(PersianTeamNames.Translate(e.Player))}";
+        if (e.Type == "substitution" && !string.IsNullOrWhiteSpace(e.OtherPlayer))
+            player += $" به‌جای {HtmlEncode(PersianTeamNames.Translate(e.OtherPlayer))}";
+        var minute = e.Minute > 0 ? $" · {ToPersianNumerals(e.DisplayMinute)}′" : "";
+        var label = isNew ? $"<b>تازه · {description}{team}</b>" : description + team;
+        text.AppendLine($"{RightToLeft}{icon} {label}{player}{minute}");
     }
 
     private static void AppendEvents(StringBuilder text, MatchDto match)
@@ -225,6 +229,10 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             var minutes = string.Join("، ", group.OrderBy(e => e.Minute).Select(e => ToPersianNumerals(e.DisplayMinute)));
             text.AppendLine($"{RightToLeft}{icon} {label} {group.Key.Team} · {minutes}′");
         }
+
+        foreach (var e in match.Events.Where(e => e.Type is "yellowcard" or "substitution" or "var" or
+            "missedpenalty" or "shootoutgoal" or "injury").OrderBy(e => e.Minute))
+            AppendEvent(text, match, e);
     }
 
     private static void AppendStatistics(StringBuilder text, MatchStatistics statistics)

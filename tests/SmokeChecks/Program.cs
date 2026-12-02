@@ -390,7 +390,7 @@ public class Program
             && mixed.Contains("پایان") && mixed.Contains("۲۳:۳۰") && mixed.Contains("ناتینگهام فارست – چلسی"),
             "Today's schedule displays a 23:30 fixture and a final result alongside a live match");
         var refreshed = formatter.Format([upcomingMatch], checkedAt.AddMinutes(5), boardTime: checkedAt);
-        Check(refreshed.Contains("۱۶:۰۵") && refreshed.Contains("۲۳:۳۰")
+        Check(refreshed.Contains("آخرین به‌روزرسانی ۱۶:۰۵") && !refreshed.Contains("به وقت تهران") && refreshed.Contains("۲۳:۳۰")
             && !refreshed.Contains("FotMob", StringComparison.OrdinalIgnoreCase)
             && !refreshed.Contains("واکشی") && !refreshed.Contains("ناموفق"), "Board only shows match and update information");
         finishedMatch.Statistics = new MatchStatistics(new(58, 42), null, null, null);
@@ -502,7 +502,7 @@ public class Program
             {
                 "general": { "matchId": 123, "parentLeagueId": 523 },
                 "header": {
-                    "status": { "utcTime": "2026-11-27T16:00:00Z", "started": true, "finished": true },
+                    "status": { "utcTime": "2026-11-27T16:00:00Z", "started": true, "liveTime": { "short": "65′" } },
                     "teams": [{ "name": "Persepolis", "score": 1 }, { "name": "Sepahan", "score": 0 }],
                     "events": {
                         "homeTeamGoals": { "Scorer": [{ "time": 25, "player": { "name": "Scorer" } }] }
@@ -513,7 +513,10 @@ public class Program
                         "events": {
                             "events": [
                                 { "type": "Goal", "time": 25, "isHome": true, "player": { "name": "Scorer" } },
-                                { "type": "Card", "card": "Red", "time": 40, "isHome": false }
+                                { "type": "Card", "card": "Red", "time": 40, "isHome": false },
+                                { "type": "Card", "card": "Yellow", "time": 62, "isHome": true },
+                                { "type": "Substitution", "time": 64, "isHome": false,
+                                    "swap": [{ "name": "Player 1" }, { "name": "Player 2" }] }
                             ]
                         }
                     }
@@ -524,6 +527,14 @@ public class Program
         Check(match.Events.Count(e => e.Type == "goal") == 1
             && match.Events.Any(e => e.Type == "redcard" && e.Minute == 40 && e.Team == "Sepahan"),
             "The timeline fills missing events without duplicating goals from the match summary");
+        var known = new MatchDto { Status = MatchStatus.Live, Minute = 60 };
+        var board = new LiveBoardMessageFormatter().Format([match], null, animateEvents: true);
+        var row = board.IndexOf("دقیقهٔ ۶۵", StringComparison.Ordinal);
+        Check(row >= 0 && !LiveBoardUpdates.IsEarlierMatchState(match, known) && LiveBoardUpdates.IsEarlierMatchState(known, match)
+            && LiveBoardUpdates.IsEarlierMatchState(new MatchDto { Status = MatchStatus.Halftime }, match)
+            && board.IndexOf("کارت زرد پرسپولیس", StringComparison.Ordinal) > row
+            && board.IndexOf("تعویض سپاهان", StringComparison.Ordinal) > row && board.Contains("۶۴′"),
+            "Minute 65 supersedes minute 60 and shows reported cards and substitutions under the match immediately");
     }
 
     private static async Task CheckBoardDayRetrievalAsync()
@@ -649,6 +660,8 @@ public class Program
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request.Headers.CacheControl?.NoCache != true)
+                throw new InvalidOperationException("FotMob requests must revalidate cached responses.");
             if (!responses.TryGetValue(request.RequestUri.AbsolutePath, out var page))
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
 

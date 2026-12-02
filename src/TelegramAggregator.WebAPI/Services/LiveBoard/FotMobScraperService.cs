@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using TelegramAggregator.WebAPI.Models.LiveBoard;
@@ -27,7 +28,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
         var detailRequests = matches.Select((match, index) => (Match: match, Index: index, Previous: FindPreviousMatch(match)))
             .Where(item => item.Match.Status.IsInProgress() || item.Match.Status == MatchStatus.Finished ||
                 (item.Match.Status == MatchStatus.Upcoming && item.Match.StartUtc <= now &&
-                    (item.Match.StartUtc >= now.AddHours(-4) || IsEarlierMatchState(item.Match, item.Previous))))
+                    (item.Match.StartUtc >= now.AddHours(-4) || LiveBoardUpdates.IsEarlierMatchState(item.Match, item.Previous))))
             .OrderBy(item => item.Match.Status == MatchStatus.Finished);
         await Parallel.ForEachAsync(detailRequests, new ParallelOptions
         {
@@ -45,7 +46,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
                 return;
             }
 
-            var fallback = IsEarlierMatchState(match, previous) ? previous.Copy() : match;
+            var fallback = LiveBoardUpdates.IsEarlierMatchState(match, previous) ? previous.Copy() : match;
             fallback.DetailRefreshFailed = true;
             matches[index] = fallback;
             if (details.IsCancellationRequested || string.IsNullOrEmpty(match.DetailUrl))
@@ -56,7 +57,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
                 var detail = ParseMatchDetail(await LoadPageAsync(match.DetailUrl, details.Token),
                     match.DetailUrl, match.SourceMatchId, competition.SourceCompetitionId);
                 if (detail.StartUtc != match.StartUtc || detail.Status == MatchStatus.Unknown ||
-                    IsEarlierMatchState(detail, fallback))
+                    LiveBoardUpdates.IsEarlierMatchState(detail, fallback))
                     return;
 
                 detail.HomeScore ??= match.HomeScore;
@@ -90,18 +91,6 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
         }
     }
 
-    private static bool IsEarlierMatchState(MatchDto current, MatchDto previous)
-    {
-        if (previous == null)
-            return false;
-
-        return (previous.Status == MatchStatus.Finished &&
-                (current.Status == MatchStatus.Upcoming || current.Status.IsInProgress())) ||
-            (previous.Status.IsInProgress() && current.Status == MatchStatus.Upcoming) ||
-            (previous.Status == MatchStatus.Live && current.Status == MatchStatus.Live &&
-                previous.Minute.HasValue && (!current.Minute.HasValue || current.Minute < previous.Minute));
-    }
-
     public async Task<MatchDto?> GetMatchDetailAsync(
         string detailUrl, string? sourceMatchId, string sourceCompetitionId, CancellationToken ct = default)
     {
@@ -126,7 +115,11 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
 
     private async Task<JsonElement> LoadPageAsync(string url, CancellationToken ct)
     {
-        var html = await http.GetStringAsync(url, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+        using var response = await http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        var html = await response.Content.ReadAsStringAsync(ct);
         var pageData = PageDataStart.Match(html);
         if (!pageData.Success)
             throw new InvalidOperationException("The response did not contain match data.");
@@ -255,7 +248,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
             .Replace("\u200E", "", StringComparison.Ordinal)
             .Replace("\u200F", "", StringComparison.Ordinal)
             .Replace("\u061C", "", StringComparison.Ordinal);
-        var minute = displayedMinute.Split(':', '+', '’', '\'');
+        var minute = displayedMinute.Split(':', '+', '’', '\'', '′');
         if (!match.Status.IsInProgress() || !int.TryParse(minute[0], out var elapsed))
             return;
 
