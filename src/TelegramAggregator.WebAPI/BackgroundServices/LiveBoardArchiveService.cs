@@ -38,7 +38,7 @@ public sealed class LiveBoardArchiveService(
             bool complete;
             try
             {
-                complete = await RefreshAsync(yesterday, today.Start, stoppingToken);
+                complete = await RefreshAsync(yesterday, stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -47,22 +47,24 @@ public sealed class LiveBoardArchiveService(
             }
 
             var message = new ArchiveMessage(today.Start,
-                LiveBoardMessageFormatter.FormatYesterday(yesterday, _results.Values.SelectMany(matches => matches).ToList()));
-            if (_message != message)
+                LiveBoardMessageFormatter.FormatYesterday(
+                    yesterday, _results.Values.SelectMany(matches => matches).ToList(), refreshIncomplete: !complete));
+            if (_message?.TodayStart != message.TodayStart || _message.Text != message.Text)
             {
                 _message = message;
                 if (_changed.CurrentCount == 0)
                     _changed.Release();
             }
 
-            var delay = TimeSpan.FromMinutes(complete ? 15 : 1);
+            var stillInProgress = _results.Values.Any(matches => matches.Any(match => match.Status.IsInProgress()));
+            var delay = TimeSpan.FromMinutes(complete && !stillInProgress ? 15 : 1);
             var untilMidnight = today.End - DateTimeOffset.UtcNow;
             if (untilMidnight > TimeSpan.Zero)
                 await Task.Delay(untilMidnight < delay ? untilMidnight : delay, stoppingToken);
         }
     }
 
-    private async Task<bool> RefreshAsync(DateTimeOffset yesterday, DateTimeOffset today, CancellationToken ct)
+    private async Task<bool> RefreshAsync(DateTimeOffset yesterday, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<ILiveBoardRepository>();
@@ -78,10 +80,19 @@ public sealed class LiveBoardArchiveService(
             {
                 try
                 {
-                    var fixtures = await scraper.GetMatchesForDayAsync(competition, yesterday, token);
-                    var matches = fixtures.Where(match => match.StartUtc >= yesterday && match.StartUtc < today).ToList();
+                    _results.TryGetValue(competition.SourceCompetitionId, out var previous);
+                    var previousMatches = previous?.ToDictionary(match => match.SourceMatchId);
+                    var matches = await scraper.GetMatchesForDayAsync(competition, yesterday, token, previousMatches);
                     foreach (var match in matches)
+                    {
                         match.CompetitionDisplayOrder = competition.DisplayOrder;
+                        if (previousMatches != null && previousMatches.TryGetValue(match.SourceMatchId, out var priorMatch))
+                            LiveBoardUpdates.PreserveMatchDetails(match, priorMatch);
+                    }
+
+                    if (matches.Any(match => match.DetailRefreshFailed))
+                        Interlocked.Increment(ref failures);
+
                     _results[competition.SourceCompetitionId] = matches;
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
@@ -94,5 +105,9 @@ public sealed class LiveBoardArchiveService(
         return failures == 0;
     }
 
-    private sealed record ArchiveMessage(DateTimeOffset TodayStart, string Text);
+    private sealed class ArchiveMessage(DateTimeOffset todayStart, string text)
+    {
+        public DateTimeOffset TodayStart { get; } = todayStart;
+        public string Text { get; } = text;
+    }
 }

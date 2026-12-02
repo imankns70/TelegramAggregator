@@ -125,7 +125,6 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
             var videoKeywords = footbalForiSettings.VideoKeywords;
             var otherSportsKeywords = footbalForiSettings.OtherSportsKeywords;
             var womenKeywords = footbalForiSettings.WomenKeywords;
-            //var cutoff = DateTimeOffset.Now.AddHours(-6);
 
             // استفاده از List برای نگه داشتن decay با دلیل
             List<(string Reason, NewsItem Item)> decayList = new List<(string, NewsItem)>();
@@ -168,7 +167,6 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 else if (text.Contains("جدول پخش زنده")) decayList.Add(("جدول پخش زنده", item));
                 else if (text.Contains("پخش بازی")) decayList.Add(("پخش بازی", item));
                 else if (text.Contains("روزنامه خبرورزشی")) decayList.Add(("روزنامه خبرورزشی", item));
-                //else if (item.PubDate < cutoff) decayList.Add(("قدیمی‌تر از ۶ ساعت", item));
 
                 if (decayList.Any(d => d.Item == item))
                     continue;
@@ -209,9 +207,11 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         }
         public async Task<News> GetBestNews(CancellationToken ct)
         {
+            var cutoff = News.GetPublicationCutoff(DateTimeOffset.UtcNow);
             var item = await GetAll()
                 .Include(n => n.Histories)
-                .Where(n => n.NewsStatusId == StatusEnumeration.InQueue.Id)
+                .Where(n => n.NewsStatusId == StatusEnumeration.InQueue.Id
+                    && n.PubDate >= cutoff && n.InsertDate >= cutoff)
                 .OrderByDescending(n => n.Score)
                 .ThenByDescending(n => n.PubDate)  // newest first among equal scores
                 .FirstOrDefaultAsync(ct);
@@ -326,15 +326,13 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
         public async Task ChangeNewsInQueueToExpiredState(CancellationToken ct)
         {
-            // Expire news inserted BEFORE today (i.e., yesterday and older).
-            // Bug was: >= yest.Date which also expired today's news.
-            var todayUtc = DateTimeOffset.UtcNow.Date;
+            var cutoff = News.GetPublicationCutoff(DateTimeOffset.UtcNow);
             var inQueueNews = await GetAll()
-                                         .Include(n => n.Histories)
-                                         .Where(n => (n.NewsStatusId == StatusEnumeration.InQueue.Id
-                                             || n.NewsStatusId == StatusEnumeration.Receive.Id)
-                                         && n.InsertDate.Date < todayUtc)
-                                         .ToListAsync(ct);
+                .Include(n => n.Histories)
+                .Where(n => (n.NewsStatusId == StatusEnumeration.InQueue.Id
+                    || n.NewsStatusId == StatusEnumeration.Receive.Id)
+                    && (n.PubDate < cutoff || n.InsertDate < cutoff))
+                .ToListAsync(ct);
             if (!inQueueNews.Any())
                 return;
 

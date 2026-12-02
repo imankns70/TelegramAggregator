@@ -156,6 +156,11 @@ namespace TelegramAggregator.WebAPI.Services
             };
 
             var bot = _serviceProvider.GetRequiredService<ITelegramBotClient>();
+            if (!item.CanPublishAt(DateTimeOffset.UtcNow))
+            {
+                return false;
+            }
+
             try
             {
                 await bot.SendRichMessage(chatId: channelId, richMessage: richMessage, cancellationToken: ct);

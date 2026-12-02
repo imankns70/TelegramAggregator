@@ -8,7 +8,7 @@ public interface ILiveBoardMessageFormatter
 {
     string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
-        string? yesterday = null, bool animateEvents = false);
+        string? yesterday = null, bool animateEvents = false, bool refreshIncomplete = false);
 }
 
 public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
@@ -18,18 +18,23 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     public string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
-        string? yesterday = null, bool animateEvents = false)
+        string? yesterday = null, bool animateEvents = false, bool refreshIncomplete = false)
     {
         var heading = new StringBuilder(FormatHeading(boardTime ?? DateTimeOffset.UtcNow, liveRefreshSeconds));
         heading.AppendLine();
         if (lastFetch is { } fetchedAt)
             heading.AppendLine($"🕒 آخرین به‌روزرسانی {FormatClock(fetchedAt)} به وقت تهران");
 
+        if (refreshIncomplete)
+            heading.AppendLine(matches.Count == 0
+                ? "\nبه‌روزرسانی بازی‌های امروز فعلاً ممکن نیست."
+                : "\nاطلاعات بعضی بازی‌ها ممکن است به‌روز نباشد.");
+
         if (matches.Count > 0 && matches.All(match => match.Status.IsInProgress()))
             heading.AppendLine("\n🔴 <b>بازی‌های زنده</b>");
         else if (matches.Count > 0)
             heading.AppendLine("\n📅 <b>برنامهٔ بازی‌های امروز</b>");
-        else
+        else if (!refreshIncomplete)
             heading.AppendLine("\nفعلاً بازی‌ای برای امروز در دسترس نیست.");
 
         var suffix = yesterday == null ? "" : $"\n\n<blockquote expandable>{yesterday}</blockquote>";
@@ -42,10 +47,14 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             $"<details><summary>🗓️ بازی‌های دیروز</summary>{ToRichParagraphs(yesterday[(yesterday.IndexOf('\n') + 1)..])}</details>";
     }
 
-    internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches)
+    internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches, bool refreshIncomplete = false)
     {
         var heading = new StringBuilder($"🗓️ <b>بازی‌های دیروز</b>\n{FormatDate(day)}\n");
-        if (matches.Count == 0)
+        if (refreshIncomplete)
+            heading.AppendLine(matches.Count == 0
+                ? "به‌روزرسانی بازی‌های دیروز فعلاً ممکن نیست."
+                : "اطلاعات بعضی بازی‌های دیروز ممکن است کامل نباشد.");
+        else if (matches.Count == 0)
             heading.AppendLine("فعلاً بازی‌ای برای دیروز در دسترس نیست.");
 
         return RenderBoard(heading.ToString(), matches, 1750, includeArchiveStatistics: true);
@@ -231,7 +240,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static string TeamName(string original, string persian, string fallback)
     {
         var name = string.IsNullOrWhiteSpace(persian) ? original : persian;
-        return HtmlEncode(PersianTeamNames.Translate(string.IsNullOrWhiteSpace(name) ? fallback : name));
+        return HtmlEncode(PersianTeamNames.TranslateTeam(string.IsNullOrWhiteSpace(name) ? fallback : name));
     }
 
     private static string FormatTimePart(MatchDto match) => match.Status switch

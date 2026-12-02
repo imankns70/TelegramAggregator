@@ -21,11 +21,15 @@ namespace TelegramAggregator.WebAPI.Models.LiveBoard
         public int? AwayScorePen { get; set; }
         public List<MatchEvent> Events { get; set; } = new();
         public bool HasDetailedEvents { get; set; }
+        public bool HasFinalDetails { get; set; }
+        internal bool DetailRefreshFailed { get; set; }
         public List<MatchEvent> RecentEvents { get; set; } = new();
         public DateTimeOffset? RecentEventsUntil { get; set; }
         public MatchStatistics? Statistics { get; set; }
         public string SourceUrl { get; set; } = "";
         public string DetailUrl { get; set; } = "";
+
+        internal MatchDto Copy() => (MatchDto)MemberwiseClone();
     }
 
     public sealed record MatchStatistic(int Home, int Away);

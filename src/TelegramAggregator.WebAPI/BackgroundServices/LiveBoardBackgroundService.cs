@@ -38,21 +38,27 @@ public class LiveBoardBackgroundService(
         while (!stoppingToken.IsCancellationRequested)
         {
             var started = DateTimeOffset.UtcNow;
+            var day = LiveBoardMatchDay.GetUtcBounds(started);
             try
             {
-                await RunCycleAsync(settings, stoppingToken);
+                await RunCycleAsync(settings, day, stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(ex, "Live board cycle failed.");
             }
 
-            var delay = GetNextDelay(settings, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow - started);
+            var now = DateTimeOffset.UtcNow;
+            if (now >= day.End)
+                continue;
+
+            var delay = GetNextDelay(settings, now, now - started);
             await archive.WaitForChangeAsync(delay, stoppingToken);
         }
     }
 
-    private async Task RunCycleAsync(LiveBoardSettings settings, CancellationToken ct)
+    private async Task RunCycleAsync(
+        LiveBoardSettings settings, (DateTimeOffset Start, DateTimeOffset End) day, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<ILiveBoardRepository>();
@@ -74,6 +80,8 @@ public class LiveBoardBackgroundService(
                 _snapshots[id] = snapshot;
         }
 
+        var previousMatches = _snapshots.ToDictionary(entry => entry.Key,
+            entry => entry.Value.Matches.ToDictionary(match => match.SourceMatchId));
         var fresh = new ConcurrentDictionary<string, CompetitionSnapshot>();
         await Parallel.ForEachAsync(competitions, new ParallelOptions
         {
@@ -83,8 +91,8 @@ public class LiveBoardBackgroundService(
         {
             try
             {
-                var matches = await scraper.GetMatchesFromCompetitionPageAsync(competition.SourceUrl,
-                    competition.SourceCompetitionId, competition.Name, token);
+                previousMatches.TryGetValue(competition.SourceCompetitionId, out var cachedMatches);
+                var matches = await scraper.GetMatchesForDayAsync(competition, day.Start, token, cachedMatches);
                 fresh[competition.SourceCompetitionId] = new CompetitionSnapshot(DateTimeOffset.UtcNow, matches);
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
@@ -95,12 +103,12 @@ public class LiveBoardBackgroundService(
 
         foreach (var (id, snapshot) in fresh)
         {
-            if (_snapshots.TryGetValue(id, out var previous))
+            if (previousMatches.TryGetValue(id, out var cachedMatches))
             {
-                var previousMatches = previous.Matches.ToDictionary(match => match.SourceMatchId);
                 foreach (var match in snapshot.Matches)
                 {
-                    previousMatches.TryGetValue(match.SourceMatchId, out var priorMatch);
+                    cachedMatches.TryGetValue(match.SourceMatchId, out var priorMatch);
+                    LiveBoardUpdates.PreserveMatchDetails(match, priorMatch);
                     LiveBoardUpdates.UpdateHighlights(match, priorMatch, snapshot.FetchedAt);
                 }
             }
@@ -120,14 +128,18 @@ public class LiveBoardBackgroundService(
             }
         }
         var boardTime = DateTimeOffset.UtcNow;
-        var dayStart = LiveBoardMatchDay.GetUtcBounds(boardTime).Start;
-        var lastFetch = _snapshots.Values.Where(snapshot => snapshot.FetchedAt >= dayStart)
+        if (boardTime >= day.End)
+            return;
+
+        var lastFetch = _snapshots.Values.Where(snapshot => snapshot.FetchedAt >= day.Start)
             .Select(snapshot => (DateTimeOffset?)snapshot.FetchedAt).Max();
         var yesterday = archive.GetText(boardTime);
         var matchesToShow = SelectMatches(boardTime);
+        var refreshIncomplete = fresh.Count < competitions.Count || matchesToShow.Any(match => match.DetailRefreshFailed);
         var animate = matchesToShow.Any(match => match.Status.IsInProgress() &&
             match.RecentEvents.Any(e => LiveBoardMessageFormatter.IsAnimatedEvent(e.Type)));
-        var content = formatter.Format(matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday, animate);
+        var content = formatter.Format(
+            matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday, animate, refreshIncomplete);
         var bot = scope.ServiceProvider.GetRequiredService<ITelegramBotClient>();
         var messageId = _pinnedMessageId ??= await EnsureBoardMessagePinnedAsync(scope.ServiceProvider, repo, bot, settings, ct);
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
@@ -160,7 +172,8 @@ public class LiveBoardBackgroundService(
             if (!published)
             {
                 var plain = animate
-                    ? formatter.Format(matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday)
+                    ? formatter.Format(matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday,
+                        refreshIncomplete: refreshIncomplete)
                     : content;
                 await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, plain,
                     ParseMode.Html, cancellationToken: ct), ct);
@@ -304,5 +317,9 @@ public class LiveBoardBackgroundService(
 
     private static string MessageKey(long channelId) => $"messageId:{channelId}";
 
-    private sealed record CompetitionSnapshot(DateTimeOffset FetchedAt, List<MatchDto> Matches);
+    private sealed class CompetitionSnapshot(DateTimeOffset fetchedAt, List<MatchDto> matches)
+    {
+        public DateTimeOffset FetchedAt { get; } = fetchedAt;
+        public List<MatchDto> Matches { get; } = matches;
+    }
 }

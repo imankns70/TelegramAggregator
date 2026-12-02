@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -70,22 +71,54 @@ public class Program
             Console.WriteLine("PASS: HTTP cancellation propagates");
         }
 
+        var sendTime = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+        var queuedNews = new News
+        {
+            PubDate = sendTime.AddHours(-1),
+            InsertDate = sendTime.AddMinutes(-5),
+            Score = 500
+        };
+        Check(queuedNews.CanPublishAt(sendTime), "A news item exactly one hour old is still eligible");
+        Check(!queuedNews.CanPublishAt(sendTime.AddSeconds(1)), "High score cannot override an old publication date");
+        queuedNews.InsertDate = sendTime.AddHours(-1).AddSeconds(-1);
+        queuedNews.PubDate = sendTime.AddMinutes(-58);
+        Check(!queuedNews.CanPublishAt(sendTime), "High score cannot override an old receipt date");
+        queuedNews.InsertDate = sendTime.AddMinutes(-57);
+        Check(queuedNews.CanPublishAt(sendTime), "Both timestamps within one hour allow publishing");
+
         var article = new News
         {
             Title = "قرعه‌کشی لیگ قهرمانان",
             ShortDescription = "به گزارش \"خبر فوری\"، به گزارش \"ورزش سه\"، به گزارش «طرفداری»، هفته پنجم آغاز شد.",
-            FullDescription = "<p>به گزارش «ورزش سه»، به گزارش «خبر فوری»، مسابقات ادامه دارد. "
+            FullDescription = "<p>به گزارش «ورزش سه»، به‌گزارش &quot;خبر فوری&quot;، مسابقات ادامه دارد. "
                 + new string('م', 240) + "</p><p>خبر فوری، خبر فوری؛ نتایج اعلام شد.</p>"
-                + "<p>خبر فوری درباره مسابقه نوشت و سپس خبر فوری نتیجه را منتشر کرد.</p>",
+                + "<p>به گزارش خبرگزاری «تسنیم» و خبرگزاری فارس، ورزشگاه آماده است.</p>"
+                + "<p>به نقل از «رسانه محلی»، تیم استان فارس در مهر ماه میزبان است.</p>"
+                + "<p>به گزارش رسانه ورزشی محله، بلیت‌ها عرضه شد.</p>"
+                + "<p>طرفداری</p>",
             Link = "https://www.varzesh3.ir/news/123?first=1&second=2"
         };
         var caption = CaptionMakerExtension.GetRichHtml(article);
         var decodedCaption = WebUtility.HtmlDecode(caption);
-        Check(decodedCaption.Contains("به گزارش \"خبر فوری\"، هفته پنجم آغاز شد.")
-            && decodedCaption.Contains("به گزارش «خبر فوری»، مسابقات ادامه دارد.")
-            && decodedCaption.Contains("خبر فوری؛ نتایج اعلام شد.")
-            && decodedCaption.Contains("خبر فوری درباره مسابقه نوشت و سپس خبر فوری نتیجه را منتشر کرد."),
-            "Adjacent duplicate source mentions collapse while separate mentions remain");
+        Check(decodedCaption.Contains("به گزارش \"خبر فوری\"، هفته پنجم آغاز شد."),
+            "The original source policy still applies to the summary");
+        var details = decodedCaption[decodedCaption.IndexOf("<details>", StringComparison.Ordinal)..];
+        Check(details.Contains("مسابقات ادامه دارد.")
+            && details.Contains("<br><br>نتایج اعلام شد.")
+            && details.Contains("<br><br>ورزشگاه آماده است.")
+            && details.Contains("<br><br>تیم استان فارس در مهر ماه میزبان است.")
+            && details.EndsWith("بلیت‌ها عرضه شد.</p></details>", StringComparison.Ordinal)
+            && !details.Contains("خبر فوری") && !details.Contains("به گزارش") && !details.Contains("ورزش سه")
+            && !details.Contains("تسنیم") && !details.Contains("رسانه محلی")
+            && !details.Contains("طرفداری") && !details.Contains("رسانه ورزشی محله"),
+            "The full text removes feed and external attributions while preserving article content");
+        var shortBody = CaptionMakerExtension.GetRichHtml(new News
+        {
+            Title = "نتیجهٔ بازی",
+            FullDescription = "به گزارش ایرنا، سپاهان پیروز شد."
+        });
+        Check(WebUtility.HtmlDecode(shortBody).Contains("<p>سپاهان پیروز شد.</p>"),
+            "A short full text is cleaned before display");
         Check(decodedCaption.StartsWith("<p><b>⚽ قرعه‌کشی لیگ قهرمانان</b></p>"), "Headline uses bold body-size text");
         foreach (var (score, emoji) in new[] { (99, "⚽"), (100, "⭐"), (149, "⭐"), (150, "⚡"), (199, "⚡"), (200, "🔥"), (201, "🔥") })
         {
@@ -130,6 +163,7 @@ public class Program
             Minute = 72,
             HomeScore = 2,
             AwayScore = 1,
+            HasDetailedEvents = true,
             Statistics = new MatchStatistics(new(58, 42), new(9, 5), new(4, 2), new(3, 0)),
             Events = new List<MatchEvent>
             {
@@ -146,6 +180,30 @@ public class Program
         Check(liveText.Contains("🟥 اخراج سپاهان"), "Red card event uses a Persian label and red square emoji");
         Check(liveText.Contains("۱۸"), "Goal minute displayed");
         Check(liveText.Contains("۶۸"), "Red card minute displayed");
+        var fallbackMatch = new MatchDto
+        {
+            StartUtc = liveMatch.StartUtc,
+            HomeScore = 3,
+            AwayScore = 1,
+            Status = MatchStatus.Live
+        };
+        LiveBoardUpdates.PreserveMatchDetails(fallbackMatch, liveMatch);
+        Check(fallbackMatch.HomeScore == 3 && fallbackMatch.Events.SequenceEqual(liveMatch.Events)
+            && fallbackMatch.Statistics == liveMatch.Statistics && fallbackMatch.HasDetailedEvents,
+            "A calendar-only refresh preserves known details and uses the fresh score");
+        var correctedMatch = new MatchDto
+        {
+            StartUtc = liveMatch.StartUtc,
+            HomeScore = 1,
+            AwayScore = 1,
+            Status = MatchStatus.Live
+        };
+        LiveBoardUpdates.PreserveMatchDetails(correctedMatch, liveMatch);
+        Check(correctedMatch.Events.All(e => e.Type != "goal"), "A corrected score does not restore old goals from the cache");
+
+        CheckMatchDetailParsing();
+        await CheckBoardDayRetrievalAsync();
+
         var liveBeforeEvent = new MatchDto
         {
             Status = MatchStatus.Live, HomeScore = 1, AwayScore = 1, HasDetailedEvents = true,
@@ -259,6 +317,18 @@ public class Program
             && PersianTeamNames.Translate("Aluminium Arak") == "آلومینیوم اراک"
             && !System.Text.RegularExpressions.Regex.IsMatch(PersianTeamNames.Translate("Futbol Žilina"), "[A-Za-z]"),
             "Recognized names are localized and new Latin names are transliterated");
+        var knownTeamsMatch = new MatchDto
+        {
+            HomeTeam = "FC Bayern München",
+            AwayTeam = "Al‑Gharafa SC",
+            Status = MatchStatus.Upcoming
+        };
+        var localizedTeams = formatter.Format([knownTeamsMatch], null);
+        Check(localizedTeams.Contains("بایرن مونیخ – الغرافه"), "Board uses Persian spellings for known provider variants");
+        knownTeamsMatch.AwayTeam = "Futbol Žilina";
+        var unknownTeam = formatter.Format([knownTeamsMatch], null);
+        Check(WebUtility.HtmlDecode(unknownTeam).Contains("بایرن مونیخ – Futbol Žilina"),
+            "An unmapped team keeps its source spelling");
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
         var beforeMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc.AddSeconds(-1));
         var afterMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc);
@@ -285,6 +355,8 @@ public class Program
         };
         var finText = formatter.Format(new List<MatchDto> { finishedMatch }, DateTimeOffset.UtcNow);
         Check(finText.Contains("پایان"), "Finished status shown");
+        Check(finText.Contains("بایرن مونیخ <b>۳–۲</b> بوروسیا دورتموند"),
+            "The board corrects old Persian spellings in persisted results");
         upcomingMatch.StartUtc = DateTimeOffset.Parse("2026-11-27T20:00:00Z");
         var mixed = formatter.Format([liveMatch, finishedMatch, upcomingMatch], null, boardTime: checkedAt);
         Check(mixed.Contains("برنامهٔ بازی‌های امروز") && mixed.Contains("دقیقهٔ ۷۲")
@@ -365,12 +437,148 @@ public class Program
         Check(emptyArchive.Contains("فعلاً بازی‌ای برای دیروز در دسترس نیست.") && !emptyArchive.Contains("⚠️"),
             "Empty archive uses a neutral message");
 
+        liveMatch.SourceUrl = "https://www.fotmob.com/matches/example";
+        liveMatch.DetailUrl = liveMatch.SourceUrl;
+        var archivedFailure = LiveBoardMessageFormatter.FormatYesterday(staleFetch.AddDays(-1), [], refreshIncomplete: true);
+        var failedRefresh = formatter.Format([], null, yesterday: archivedFailure, refreshIncomplete: true);
+        Check(failedRefresh.Contains("به‌روزرسانی بازی‌های امروز فعلاً ممکن نیست.")
+            && failedRefresh.Contains("به‌روزرسانی بازی‌های دیروز فعلاً ممکن نیست.")
+            && !failedRefresh.Contains("فعلاً بازی‌ای"), "A failed refresh is distinguishable from an empty fixture list");
+        var partialRefresh = formatter.Format([liveMatch], staleFetch, refreshIncomplete: true);
+        Check(partialRefresh.Contains("اطلاعات بعضی بازی‌ها ممکن است به‌روز نباشد.")
+            && partialRefresh.Contains("پرسپولیس")
+            && !partialRefresh.Contains("fotmob", StringComparison.OrdinalIgnoreCase)
+            && !partialRefresh.Contains("https://"), "The board retains match data and never displays the source links during an outage");
+
         Console.WriteLine("PASS: Live board formatter tests");
     }
 
     private static string GetRepositoryRoot()
     {
         return Path.Combine(AppContext.BaseDirectory, "../../../../../");
+    }
+
+    private static void CheckMatchDetailParsing()
+    {
+        using var detail = JsonDocument.Parse("""
+            {
+                "general": { "matchId": 123, "parentLeagueId": 523 },
+                "header": {
+                    "status": { "utcTime": "2026-11-27T16:00:00Z", "started": true, "finished": true },
+                    "teams": [{ "name": "Persepolis", "score": 1 }, { "name": "Sepahan", "score": 0 }],
+                    "events": {
+                        "homeTeamGoals": { "Scorer": [{ "time": 25, "player": { "name": "Scorer" } }] }
+                    }
+                },
+                "content": {
+                    "matchFacts": {
+                        "events": {
+                            "events": [
+                                { "type": "Goal", "time": 25, "isHome": true, "player": { "name": "Scorer" } },
+                                { "type": "Card", "card": "Red", "time": 40, "isHome": false }
+                            ]
+                        }
+                    }
+                }
+            }
+            """);
+        var match = FotMobScraperService.ParseMatchDetail(detail.RootElement, "https://example.com/matches/123", "123", "523");
+        Check(match.Events.Count(e => e.Type == "goal") == 1
+            && match.Events.Any(e => e.Type == "redcard" && e.Minute == 40 && e.Team == "Sepahan"),
+            "The timeline fills missing events without duplicating goals from the match summary");
+    }
+
+    private static async Task CheckBoardDayRetrievalAsync()
+    {
+        const string calendar = """
+            {
+                "details": { "id": 523 },
+                "fixtures": {
+                    "allMatches": [
+                        {
+                            "id": 123, "pageUrl": "/matches/123",
+                            "home": { "name": "Persepolis" }, "away": { "name": "Sepahan" },
+                            "status": {
+                                "utcTime": "2026-11-30T20:29:00Z", "started": true, "finished": true, "scoreStr": "1 - 0"
+                            }
+                        },
+                        {
+                            "id": 456, "pageUrl": "/matches/456",
+                            "home": { "name": "Persepolis" }, "away": { "name": "Sepahan" },
+                            "status": {
+                                "utcTime": "2026-11-30T20:30:00Z", "started": true, "scoreStr": "1 - 0",
+                                "liveTime": { "short": "39\u200e’\u200e" }
+                            }
+                        }
+                    ]
+                }
+            }
+            """;
+        const string final = """
+            {
+                "general": { "matchId": 123, "parentLeagueId": 523 },
+                "header": {
+                    "status": { "utcTime": "2026-11-30T20:29:00Z", "started": true, "finished": true },
+                    "teams": [{ "name": "Persepolis", "score": 1 }, { "name": "Sepahan", "score": 0 }]
+                }
+            }
+            """;
+        const string live = """
+            {
+                "general": { "matchId": 456, "parentLeagueId": 523 },
+                "header": {
+                    "status": {
+                        "utcTime": "2026-11-30T20:30:00Z", "started": true,
+                        "liveTime": { "short": "90\u200e+\u200e3\u200e’\u200e" }
+                    },
+                    "teams": [{ "name": "Persepolis", "score": 5 }, { "name": "Sepahan", "score": 0 }]
+                }
+            }
+            """;
+        var responses = new Dictionary<string, string>
+        {
+            ["/fixtures"] = calendar,
+            ["/matches/123"] = final,
+            ["/matches/456"] = live
+        };
+        using var http = new HttpClient(new BoardPageHandler(responses));
+        var scraper = new FotMobScraperService(http, NullLogger<FotMobScraperService>.Instance);
+        var competition = new LiveBoardCompetition
+        {
+            SourceCompetitionId = "523", Name = "لیگ برتر ایران", SourceUrl = "https://example.com/fixtures"
+        };
+        var today = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var yesterday = today.AddDays(-1);
+        var previousDay = (await scraper.GetMatchesForDayAsync(competition, yesterday, CancellationToken.None)).Single();
+        var currentDay = (await scraper.GetMatchesForDayAsync(competition, today, CancellationToken.None)).Single();
+        Check(previousDay.SourceMatchId == "123" && previousDay.HasFinalDetails && currentDay.SourceMatchId == "456",
+            "Today and yesterday are assigned by Tehran kickoff date");
+        var display = new LiveBoardMessageFormatter().Format([currentDay], null, boardTime: today);
+        Check(currentDay.HomeScore == 5 && currentDay.Minute == 90 && display.Contains("دقیقهٔ ۹۰+۳"),
+            "A newer match page supplies the score and minute, even with bidirectional formatting");
+
+        responses.Remove("/matches/123");
+        responses.Remove("/matches/456");
+        var cachedFinal = new Dictionary<string, MatchDto> { [previousDay.SourceMatchId] = previousDay };
+        var cachedLive = new Dictionary<string, MatchDto> { [currentDay.SourceMatchId] = currentDay };
+        var preservedFinal = (await scraper.GetMatchesForDayAsync(
+            competition, yesterday, CancellationToken.None, cachedFinal)).Single();
+        var preservedLive = (await scraper.GetMatchesForDayAsync(
+            competition, today, CancellationToken.None, cachedLive)).Single();
+        Check(preservedFinal.HasFinalDetails && !preservedFinal.DetailRefreshFailed,
+            "Unchanged finished results reuse confirmed detail data");
+        Check(preservedLive.HomeScore == 5 && preservedLive.Minute == 90 && preservedLive.DetailRefreshFailed &&
+            !currentDay.DetailRefreshFailed,
+            "A stale calendar cannot roll back the latest known live score or minute when details fail");
+
+        responses["/fixtures"] = calendar.Replace(
+            "\"started\": true, \"finished\": true, \"scoreStr\": \"1 - 0\"",
+            "\"started\": false, \"finished\": false",
+            StringComparison.Ordinal);
+        var stalePreviousDay = (await scraper.GetMatchesForDayAsync(
+            competition, yesterday, CancellationToken.None, cachedFinal)).Single();
+        Check(stalePreviousDay.Status == MatchStatus.Finished && stalePreviousDay.HomeScore == 1,
+            "Yesterday's confirmed result survives a calendar that still lists the game as upcoming");
     }
 
     private static void Check(bool condition, string message)
@@ -395,6 +603,19 @@ public class Program
             {
                 Content = new StringContent("<rss />")
             });
+        }
+    }
+
+    private sealed class BoardPageHandler(IReadOnlyDictionary<string, string> responses) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!responses.TryGetValue(request.RequestUri.AbsolutePath, out var page))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+            var html = "<script id=\"__NEXT_DATA__\">{\"props\":{\"pageProps\":" + page + "}}</script>";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html) });
         }
     }
 }

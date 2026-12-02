@@ -15,54 +15,92 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
         RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
-    public Task<List<MatchDto>> GetMatchesFromCompetitionPageAsync(
-        string competitionUrl, string sourceCompetitionId, string competitionName,
-        CancellationToken ct = default)
-        => ReadCompetitionAsync(competitionUrl, sourceCompetitionId, competitionName, null, ct);
-
-    public Task<List<MatchDto>> GetMatchesForDayAsync(
-        LiveBoardCompetition competition, DateTimeOffset day, CancellationToken ct)
-        => ReadCompetitionAsync(competition.SourceUrl, competition.SourceCompetitionId, competition.Name, day, ct);
-
-    private async Task<List<MatchDto>> ReadCompetitionAsync(
-        string competitionUrl, string sourceCompetitionId, string competitionName,
-        DateTimeOffset? archiveDay, CancellationToken ct)
+    public async Task<List<MatchDto>> GetMatchesForDayAsync(
+        LiveBoardCompetition competition, DateTimeOffset day, CancellationToken ct,
+        IReadOnlyDictionary<string, MatchDto> previousMatches = null)
     {
-        var day = archiveDay ?? DateTimeOffset.UtcNow;
-        var fixtures = await LoadCalendarAsync(competitionUrl, ct);
-        var matches = ParseFixtures(fixtures, sourceCompetitionId, competitionName, day);
+        var fixtures = await LoadCalendarAsync(competition.SourceUrl, ct);
+        var matches = ParseFixtures(fixtures, competition.SourceCompetitionId, competition.Name, day).ToArray();
+        var now = DateTimeOffset.UtcNow;
 
         using var details = CancellationTokenSource.CreateLinkedTokenSource(ct);
         details.CancelAfter(DetailBudget);
-        for (var index = 0; index < matches.Count; index++)
+        var detailRequests = matches.Select((match, index) => (Match: match, Index: index, Previous: FindPreviousMatch(match)))
+            .Where(item => item.Match.Status.IsInProgress() || item.Match.Status == MatchStatus.Finished ||
+                (item.Match.Status == MatchStatus.Upcoming && item.Match.StartUtc <= now &&
+                    (item.Match.StartUtc >= now.AddHours(-4) || IsEarlierMatchState(item.Match, item.Previous))))
+            .OrderBy(item => item.Match.Status == MatchStatus.Finished);
+        await Parallel.ForEachAsync(detailRequests, new ParallelOptions
         {
-            var match = matches[index];
-            if (!match.Status.IsInProgress() && !(archiveDay.HasValue && match.Status == MatchStatus.Finished))
-                continue;
+            MaxDegreeOfParallelism = 2,
+            CancellationToken = ct
+        }, async (item, token) =>
+        {
+            var (match, index, previous) = item;
+            if (previous?.HasFinalDetails == true && (match.Status == MatchStatus.Upcoming ||
+                (match.Status == MatchStatus.Finished && match.HomeScore == previous.HomeScore && match.AwayScore == previous.AwayScore)))
+            {
+                var final = previous.Copy();
+                final.DetailRefreshFailed = false;
+                matches[index] = final;
+                return;
+            }
+
+            var fallback = IsEarlierMatchState(match, previous) ? previous.Copy() : match;
+            fallback.DetailRefreshFailed = true;
+            matches[index] = fallback;
+            if (details.IsCancellationRequested || string.IsNullOrEmpty(match.DetailUrl))
+                return;
 
             try
             {
                 var detail = ParseMatchDetail(await LoadPageAsync(match.DetailUrl, details.Token),
-                    match.DetailUrl, match.SourceMatchId, sourceCompetitionId);
-                if (detail.StartUtc != match.StartUtc)
-                    continue;
+                    match.DetailUrl, match.SourceMatchId, competition.SourceCompetitionId);
+                if (detail.StartUtc != match.StartUtc || detail.Status == MatchStatus.Unknown ||
+                    IsEarlierMatchState(detail, fallback))
+                    return;
 
-                detail.CompetitionName = competitionName;
+                detail.HomeScore ??= match.HomeScore;
+                detail.AwayScore ??= match.AwayScore;
+                detail.CompetitionName = competition.Name;
+                detail.HasFinalDetails = detail.Status == MatchStatus.Finished;
                 matches[index] = detail;
             }
-            catch (OperationCanceledException) when (details.IsCancellationRequested && !ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (details.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                logger.LogWarning("Detail deadline reached for competition {CompetitionId}.", sourceCompetitionId);
-                break;
+                logger.LogWarning("Detail deadline reached for competition {CompetitionId}.", competition.SourceCompetitionId);
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!token.IsCancellationRequested)
             {
-                logger.LogWarning(ex, "Could not read match details for {MatchId}. Keeping the FotMob fixture.", match.SourceMatchId);
+                logger.LogWarning(ex, "Could not refresh match details for {MatchId}.", match.SourceMatchId);
             }
-        }
+        });
 
         ct.ThrowIfCancellationRequested();
-        return matches;
+        return matches.ToList();
+
+        MatchDto FindPreviousMatch(MatchDto match)
+        {
+            if (previousMatches != null && previousMatches.TryGetValue(match.SourceMatchId, out var previous) &&
+                previous.StartUtc == match.StartUtc)
+            {
+                return previous;
+            }
+
+            return null;
+        }
+    }
+
+    private static bool IsEarlierMatchState(MatchDto current, MatchDto previous)
+    {
+        if (previous == null)
+            return false;
+
+        return (previous.Status == MatchStatus.Finished &&
+                (current.Status == MatchStatus.Upcoming || current.Status.IsInProgress())) ||
+            (previous.Status.IsInProgress() && current.Status == MatchStatus.Upcoming) ||
+            (previous.Status == MatchStatus.Live && current.Status == MatchStatus.Live &&
+                previous.Minute.HasValue && (!current.Minute.HasValue || current.Minute < previous.Minute));
     }
 
     public async Task<MatchDto?> GetMatchDetailAsync(
@@ -92,7 +130,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
         var html = await http.GetStringAsync(url, ct);
         var pageData = PageData.Match(html);
         if (!pageData.Success)
-            throw new InvalidOperationException($"Match data is missing from {url}.");
+            throw new InvalidOperationException("The response did not contain match data.");
 
         using var document = JsonDocument.Parse(pageData.Groups["json"].Value);
         return document.RootElement.GetProperty("props").GetProperty("pageProps").Clone();
@@ -121,11 +159,12 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
                 awayScore = awayScoreValue;
             }
 
-            var path = fixture.GetProperty("pageUrl").GetString();
-            if (path == null || !path.StartsWith("/matches/", StringComparison.Ordinal))
-                throw new InvalidOperationException("Unexpected FotMob match URL.");
+            var path = ReadText(Get(fixture, "pageUrl"));
+            var detailUrl = path.StartsWith("/matches/", StringComparison.Ordinal)
+                ? new Uri(BaseUrl, path).AbsoluteUri
+                : "";
 
-            matches.Add(new MatchDto
+            var match = new MatchDto
             {
                 SourceMatchId = ReadText(fixture.GetProperty("id")),
                 SourceCompetitionId = competitionId,
@@ -136,9 +175,11 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
                 Status = matchStatus,
                 HomeScore = homeScore,
                 AwayScore = awayScore,
-                DetailUrl = new Uri(BaseUrl, path).AbsoluteUri,
-                SourceUrl = new Uri(BaseUrl, path).AbsoluteUri
-            });
+                DetailUrl = detailUrl,
+                SourceUrl = detailUrl
+            };
+            ReadLiveMinute(match, status);
+            matches.Add(match);
         }
         return matches.DistinctBy(match => match.SourceMatchId).ToList();
     }
@@ -151,7 +192,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
         var teams = header.GetProperty("teams");
         var id = ReadText(general.GetProperty("matchId"));
         if (sourceMatchId != null && sourceMatchId != id)
-            throw new InvalidOperationException("FotMob returned a different match.");
+            throw new InvalidOperationException("The response contained a different match.");
         EnsureCompetition(general.GetProperty("parentLeagueId"), competitionId);
 
         var match = new MatchDto
@@ -168,15 +209,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
             DetailUrl = detailUrl,
             SourceUrl = detailUrl
         };
-        var liveTime = Get(status, "liveTime");
-        var displayedMinute = ReadText(Get(liveTime, "short"));
-        var minute = displayedMinute.Split(':', '+', '’', '\'');
-        if (match.Status.IsInProgress() && int.TryParse(minute[0], out var elapsed))
-        {
-            match.Minute = elapsed;
-            if (displayedMinute.Contains('+') && minute.Length > 1)
-                match.Events.Add(new MatchEvent { Type = "status", ExtraMinute = minute[1] });
-        }
+        ReadLiveMinute(match, status);
 
         var penalties = ReadText(Get(status, "penaltyShootoutScore"));
         var split = penalties.Split('-');
@@ -207,11 +240,24 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
                 var player = ReadText(Get(Get(item, "player"), "name"));
                 var extra = ReadNumber(item, "overloadTime");
                 var extraMinute = extra > 0 ? extra.ToString() : null;
-                if (match.Events.Any(e => e.Type == type && e.Team == team && e.Player == player && e.Minute == time && e.ExtraMinute == extraMinute))
-                    continue;
-                match.Events.Add(new MatchEvent { Type = type, Team = team, Player = player, Minute = time, ExtraMinute = extraMinute });
+                AddEvent(match, new MatchEvent { Type = type, Team = team, Player = player, Minute = time, ExtraMinute = extraMinute });
             }
         }
+    }
+
+    private static void ReadLiveMinute(MatchDto match, JsonElement status)
+    {
+        var displayedMinute = ReadText(Get(Get(status, "liveTime"), "short"))
+            .Replace("\u200E", "", StringComparison.Ordinal)
+            .Replace("\u200F", "", StringComparison.Ordinal)
+            .Replace("\u061C", "", StringComparison.Ordinal);
+        var minute = displayedMinute.Split(':', '+', '’', '\'');
+        if (!match.Status.IsInProgress() || !int.TryParse(minute[0], out var elapsed))
+            return;
+
+        match.Minute = elapsed;
+        if (displayedMinute.Contains('+') && minute.Length > 1 && int.TryParse(minute[1], out var additional) && additional > 0)
+            match.Events.Add(new MatchEvent { Type = "status", ExtraMinute = additional.ToString(CultureInfo.InvariantCulture) });
     }
 
     private static void AddDetailedEvents(MatchDto match, JsonElement events)
@@ -226,10 +272,12 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
             var type = sourceType switch
             {
                 "card" when ReadText(Get(item, "card")) == "Yellow" => "yellowcard",
+                "card" when ReadText(Get(item, "card")) is "Red" or "YellowRed" => "redcard",
                 "substitution" => "substitution",
                 "var" or "videoassistantreferee" => "var",
                 "missedpenalty" or "penaltymiss" => "missedpenalty",
                 "goal" when Get(item, "isPenaltyShootoutEvent").ValueKind == JsonValueKind.True => "shootoutgoal",
+                "goal" => "goal",
                 "injury" => "injury",
                 _ => ""
             };
@@ -252,12 +300,28 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
             }
 
             var extra = ReadNumber(item, "overloadTime");
-            match.Events.Add(new MatchEvent
+            AddEvent(match, new MatchEvent
             {
-                Type = type, Team = team, Player = player, OtherPlayer = otherPlayer,
-                Minute = ReadNumber(item, "time") ?? 0, ExtraMinute = extra > 0 ? extra.ToString() : null
+                Type = type,
+                Team = team,
+                Player = player,
+                OtherPlayer = otherPlayer,
+                Minute = ReadNumber(item, "time") ?? 0,
+                ExtraMinute = extra > 0 ? extra.ToString() : null
             });
         }
+    }
+
+    private static void AddEvent(MatchDto match, MatchEvent matchEvent)
+    {
+        var duplicate = match.Events.FirstOrDefault(existing => existing.Type == matchEvent.Type &&
+            existing.Team == matchEvent.Team && existing.Minute == matchEvent.Minute && existing.ExtraMinute == matchEvent.ExtraMinute &&
+            (existing.Player == matchEvent.Player || existing.Player.Length == 0 || matchEvent.Player.Length == 0) &&
+            existing.OtherPlayer == matchEvent.OtherPlayer);
+        if (duplicate == null)
+            match.Events.Add(matchEvent);
+        else if (duplicate.Player.Length == 0)
+            duplicate.Player = matchEvent.Player;
     }
 
     private static MatchStatistics? ReadStatistics(JsonElement page)
@@ -326,7 +390,7 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
     private static void EnsureCompetition(JsonElement id, string competitionId)
     {
         if (ReadText(id) != competitionId)
-            throw new InvalidOperationException($"FotMob returned a different competition than {competitionId}.");
+            throw new InvalidOperationException("The response contained a different competition.");
     }
 
     private static DateTimeOffset ReadStart(JsonElement value) =>

@@ -4,6 +4,29 @@ internal static class LiveBoardUpdates
 {
     private static readonly TimeSpan HighlightDuration = TimeSpan.FromMinutes(2);
 
+    public static void PreserveMatchDetails(MatchDto current, MatchDto previous)
+    {
+        if (previous == null || current.StartUtc != previous.StartUtc ||
+            !(current.Status.IsInProgress() || current.Status == MatchStatus.Finished))
+            return;
+
+        current.Statistics ??= previous.Statistics;
+        if (current.HasDetailedEvents)
+            return;
+
+        var knownEvents = current.Events.Select(Key).ToHashSet();
+        var scoreCorrected = current.HomeScore < previous.HomeScore || current.AwayScore < previous.AwayScore;
+        foreach (var previousEvent in previous.Events)
+        {
+            if (previousEvent.Type == "status" || (scoreCorrected && previousEvent.Type == "goal"))
+                continue;
+            if (knownEvents.Add(Key(previousEvent)))
+                current.Events.Add(previousEvent);
+        }
+
+        current.HasDetailedEvents = previous.HasDetailedEvents;
+    }
+
     public static void UpdateHighlights(MatchDto current, MatchDto? previous, DateTimeOffset now)
     {
         if (previous == null || !current.Status.IsInProgress())
