@@ -280,11 +280,11 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static string CompetitionIcon(string id) => id switch
     {
         "523" => "🇮🇷",
-        "47" => "🇬🇧",
-        "87" => "🇪🇸",
-        "55" => "🇮🇹",
-        "54" => "🇩🇪",
-        "53" => "🇫🇷",
+        "47" or "132" or "133" => "🇬🇧",
+        "87" or "138" => "🇪🇸",
+        "55" or "141" => "🇮🇹",
+        "54" or "209" => "🇩🇪",
+        "53" or "134" => "🇫🇷",
         "77" or "114" => "🌍",
         _ => "🏆"
     };
