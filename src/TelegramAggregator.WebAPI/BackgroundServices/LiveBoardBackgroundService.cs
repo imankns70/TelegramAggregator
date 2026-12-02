@@ -133,11 +133,11 @@ public class LiveBoardBackgroundService(
 
         var lastFetch = _snapshots.Values.Where(snapshot => snapshot.FetchedAt >= day.Start)
             .Select(snapshot => (DateTimeOffset?)snapshot.FetchedAt).Max();
-        var yesterday = archive.GetText(boardTime);
-        var matchesToShow = SelectMatches(boardTime);
+        var archiveBoard = archive.GetBoard(boardTime);
+        var yesterday = archiveBoard?.Text;
+        var matchesToShow = SelectMatches(boardTime, archiveBoard?.LiveMatches ?? []);
         var refreshIncomplete = fresh.Count < competitions.Count || matchesToShow.Any(match => match.DetailRefreshFailed);
-        var animate = matchesToShow.Any(match => match.Status.IsInProgress() &&
-            match.RecentEvents.Any(e => LiveBoardMessageFormatter.IsAnimatedEvent(e.Type)));
+        var animate = matchesToShow.Any(match => match.Status.IsInProgress());
         var content = formatter.Format(
             matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday, animate, refreshIncomplete);
         var bot = scope.ServiceProvider.GetRequiredService<ITelegramBotClient>();
@@ -228,15 +228,18 @@ public class LiveBoardBackgroundService(
         return false;
     }
 
-    private List<MatchDto> SelectMatches(DateTimeOffset now)
+    private List<MatchDto> SelectMatches(DateTimeOffset now, IReadOnlyList<MatchDto> overnightMatches)
     {
-        var matches = GetTodayMatches(LiveBoardMatchDay.GetUtcBounds(now)).ToList();
-        foreach (var match in matches.Where(match => match.RecentEventsUntil <= now))
+        return GetTodayMatches(LiveBoardMatchDay.GetUtcBounds(now)).Concat(overnightMatches).Select(match =>
         {
-            match.RecentEvents.Clear();
-            match.RecentEventsUntil = null;
-        }
-        return matches;
+            if (match.RecentEventsUntil > now || match.RecentEvents.Count == 0)
+                return match;
+
+            var copy = match.Copy();
+            copy.RecentEvents = [];
+            copy.RecentEventsUntil = null;
+            return copy;
+        }).ToList();
     }
 
     private TimeSpan GetNextDelay(LiveBoardSettings settings, DateTimeOffset now, TimeSpan elapsed)

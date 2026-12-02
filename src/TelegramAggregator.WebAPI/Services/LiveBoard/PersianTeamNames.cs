@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -185,10 +184,51 @@ internal static class PersianTeamNames
         ["Kashiwa Reysol"] = "کاشیوا ریسول",
         ["Pohang Steelers"] = "پوهانگ استیلرز",
         ["FC Pohang Steelers"] = "پوهانگ استیلرز",
+        ["Jeonbuk Hyundai Motors"] = "جونبوک هیوندای موتورز",
+        ["Jeonbuk Hyundai Motors FC"] = "جونبوک هیوندای موتورز",
+        ["FC Seoul"] = "اف‌سی سئول",
+        ["Melbourne Victory"] = "ملبورن ویکتوری",
+        ["Viettel"] = "ویتل",
+        ["The Cong Viettel"] = "ویتل",
+        ["Persib Bandung"] = "پرسیب باندونگ",
+        ["Al Hussein"] = "الحسین اردن",
+        ["Kyoto Sanga"] = "کیوتو سانگا",
+        ["Gangwon"] = "گانگوون",
+        ["Daejeon Hanacitizen"] = "دائجون هانا سیتی‌زن",
+        ["Daejeon Hana Citizen"] = "دائجون هانا سیتی‌زن",
+        ["Buriram United"] = "بوریرام یونایتد",
+        ["Port FC"] = "پورت اف‌سی",
+        ["Ratchaburi"] = "راچابوری",
+        ["Shanghai Port"] = "شانگهای پورت",
+        ["Beijing FC"] = "پکن اف‌سی",
+        ["Newcastle Jets"] = "نیوکاسل جتس",
+        ["Adelaide United"] = "آدلاید یونایتد",
+        ["Johor Darul Ta'zim"] = "جوهور دارالتعظیم",
+        ["Cong An Ha Noi"] = "کونگ آن هانوی",
+        ["AEK Athens"] = "آاِک آتن",
+        ["Atletico de Madrid"] = "اتلتیکو مادرید",
+        ["Bodo/Glimt"] = "بودو گلیمت",
+        ["Club Brugge"] = "کلوب بروژ",
+        ["Club Brugge KV"] = "کلوب بروژ",
+        ["Feyenoord"] = "فاینورد",
+        ["LASK"] = "لاسک",
+        ["Porto"] = "پورتو",
+        ["PSV"] = "پی‌اس‌وی آیندهوون",
+        ["PSV Eindhoven"] = "پی‌اس‌وی آیندهوون",
+        ["Qarabag"] = "قره‌باغ",
+        ["Sabah"] = "صباح",
+        ["Shakhtar"] = "شاختار دونتسک",
+        ["Shakhtar Donetsk"] = "شاختار دونتسک",
+        ["Slavia Praha"] = "اسلاویا پراگ",
+        ["Slavia Prague"] = "اسلاویا پراگ",
+        ["Slovan Bratislava"] = "اسلوان براتیسلاوا",
+        ["Sporting CP"] = "اسپورتینگ لیسبون",
+        ["Viking"] = "وایکینگ",
         ["Galatasaray"] = "گالاتاسرای",
         ["Fenerbahce"] = "فنرباغچه",
         ["Besiktas"] = "بشیکتاش",
         ["Iran"] = "ایران",
+        ["IR Iran"] = "ایران",
         ["England"] = "انگلیس",
         ["France"] = "فرانسه",
         ["Germany"] = "آلمان",
@@ -205,39 +245,107 @@ internal static class PersianTeamNames
         ["Australia"] = "استرالیا",
         ["China"] = "چین",
         ["South Korea"] = "کرهٔ جنوبی",
+        ["Korea Republic"] = "کرهٔ جنوبی",
         ["Japan"] = "ژاپن",
         ["United States"] = "آمریکا",
         ["USA"] = "آمریکا",
+        ["Canada"] = "کانادا",
+        ["Mexico"] = "مکزیک",
+        ["Jordan"] = "اردن",
+        ["Algeria"] = "الجزایر",
+        ["Cape Verde"] = "کیپ‌ورد",
+        ["Cabo Verde"] = "کیپ‌ورد",
+        ["DR Congo"] = "جمهوری دموکراتیک کنگو",
+        ["Congo DR"] = "جمهوری دموکراتیک کنگو",
+        ["Cote d'Ivoire"] = "ساحل عاج",
+        ["Ivory Coast"] = "ساحل عاج",
+        ["Egypt"] = "مصر",
+        ["Ghana"] = "غنا",
+        ["Morocco"] = "مراکش",
+        ["Senegal"] = "سنگال",
+        ["South Africa"] = "آفریقای جنوبی",
+        ["Tunisia"] = "تونس",
+        ["Curacao"] = "کوراسائو",
+        ["Haiti"] = "هائیتی",
+        ["Panama"] = "پاناما",
+        ["Colombia"] = "کلمبیا",
+        ["Ecuador"] = "اکوادور",
+        ["Paraguay"] = "پاراگوئه",
+        ["Uruguay"] = "اروگوئه",
+        ["New Zealand"] = "نیوزیلند",
+        ["Austria"] = "اتریش",
+        ["Belgium"] = "بلژیک",
+        ["Bosnia and Herzegovina"] = "بوسنی و هرزگوین",
+        ["Croatia"] = "کرواسی",
+        ["Czechia"] = "جمهوری چک",
+        ["Czech Republic"] = "جمهوری چک",
+        ["Norway"] = "نروژ",
+        ["Scotland"] = "اسکاتلند",
+        ["Sweden"] = "سوئد",
+        ["Switzerland"] = "سوئیس",
+        ["Turkiye"] = "ترکیه",
+        ["Turkey"] = "ترکیه",
         ["Argentina"] = "آرژانتین",
         ["Brazil"] = "برزیل"
     };
 
     private static readonly Regex NameSeparators = new(@"[\s\p{Pd}]+", RegexOptions.CultureInvariant);
-    private static readonly Regex LatinWords = new("[A-Za-z]+", RegexOptions.CultureInvariant);
+    private static readonly Regex LatinWords = new(
+        @"(?:[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF\u2C60-\u2C7F\uA722-\uA7FF\uAB30-\uAB6F\uFB00-\uFB06\uFF21-\uFF3A\uFF41-\uFF5A]\p{M}*)+",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ClubAffixes = new(@"^(?:FC|CF|SC|FK|SK) (.+)$|^(.+) (?:FC|CF|SC|FK|SK)$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex LatinPlainWords = new("[A-Za-z]+", RegexOptions.CultureInvariant);
+    private static readonly Regex DottedAbbreviations = new(@"(?<!\p{L})(?:[A-Za-z]\.){2,}", RegexOptions.CultureInvariant);
+    private static readonly Dictionary<string, string> ClubAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["FC"] = "اف‌سی", ["CF"] = "سی‌اف", ["SC"] = "اس‌سی", ["FK"] = "اف‌کا", ["SK"] = "اس‌کا",
+        ["AC"] = "آث", ["AS"] = "آاس", ["AFC"] = "ای‌اف‌سی", ["SV"] = "اس‌وی", ["KV"] = "کاوه"
+    };
     private static readonly Regex LatinSounds = new("sch|tch|ch|sh|zh|kh|gh|ph|th|oo|ee|ou|ai|ay|ei|[a-z]", RegexOptions.CultureInvariant);
     private static readonly string[] LatinLetters =
         { "ا", "ب", "ک", "د", "ه", "ف", "گ", "ه", "ی", "ج", "ک", "ل", "م", "ن", "و", "پ", "ق", "ر", "س", "ت", "و", "و", "و", "کس", "ی", "ز" };
 
-    public static string TranslateTeam(string name)
-    {
-        var trimmed = name.Trim();
-        return Names.TryGetValue(GetLookupKey(trimmed), out var known)
-            ? known
-            : NormalizePersianLetters(trimmed);
-    }
-
     public static string Translate(string name)
     {
-        var trimmed = name.Trim();
-        return Names.TryGetValue(GetLookupKey(trimmed), out var known)
-            ? known
-            : Transliterate(NormalizePersianLetters(WithoutLatinAccents(trimmed)));
+        var normalized = NormalizeName(name);
+        return FindKnownName(normalized) ?? Transliterate(normalized);
     }
 
-    private static string GetLookupKey(string name)
+    public static string TranslateTeam(string original, string preferred)
     {
-        var normalized = NormalizePersianLetters(WithoutLatinAccents(name)).Replace('’', '\'');
-        return NameSeparators.Replace(normalized, " ");
+        if (string.IsNullOrWhiteSpace(preferred))
+            return Translate(original);
+        if (!LatinWords.IsMatch(preferred))
+            return Translate(preferred);
+
+        return FindKnownName(NormalizeName(original)) ?? Translate(preferred);
+    }
+
+    private static string NormalizeName(string name)
+    {
+        var normalized = NormalizePersianLetters(WithoutLatinAccents(name.Trim()));
+        return DottedAbbreviations.Replace(normalized, match =>
+        {
+            var abbreviation = match.Value.Replace(".", "");
+            if (!ClubAbbreviations.ContainsKey(abbreviation))
+                return match.Value;
+
+            var end = match.Index + match.Length;
+            return end < normalized.Length && char.IsLetter(normalized[end]) ? abbreviation + " " : abbreviation;
+        });
+    }
+
+    private static string FindKnownName(string name)
+    {
+        var key = NameSeparators.Replace(name.Replace('’', '\''), " ").Trim();
+        if (Names.TryGetValue(key, out var known))
+            return known;
+
+        var affix = ClubAffixes.Match(key);
+        if (affix.Success && Names.TryGetValue(affix.Groups[1].Value + affix.Groups[2].Value, out known))
+            return known;
+        return null;
     }
 
     private static string NormalizePersianLetters(string name)
@@ -247,8 +355,9 @@ internal static class PersianTeamNames
 
     private static string Transliterate(string name)
     {
-        return LatinWords.Replace(name, word =>
-            LatinSounds.Replace(word.Value.ToLowerInvariant(), sound => sound.Value switch
+        return LatinPlainWords.Replace(name, word =>
+            ClubAbbreviations.TryGetValue(word.Value, out var club) ? club :
+                LatinSounds.Replace(word.Value.ToLowerInvariant(), sound => sound.Value switch
             {
                 "sch" or "sh" => "ش",
                 "tch" or "ch" => "چ",
@@ -266,16 +375,13 @@ internal static class PersianTeamNames
 
     private static string WithoutLatinAccents(string text)
     {
-        if (!LatinWords.IsMatch(text) && !text.Any(c => c is >= '\u00C0' and <= '\u024F'))
-            return text;
-
-        return string.Concat(text.Replace("ß", "ss", StringComparison.OrdinalIgnoreCase)
-            .Replace("ø", "o", StringComparison.OrdinalIgnoreCase).Replace("ł", "l", StringComparison.OrdinalIgnoreCase)
-            .Replace("æ", "ae", StringComparison.OrdinalIgnoreCase).Replace("œ", "oe", StringComparison.OrdinalIgnoreCase)
-            .Replace("ı", "i").Replace("đ", "d", StringComparison.OrdinalIgnoreCase)
-            .Replace("ð", "d", StringComparison.OrdinalIgnoreCase).Replace("þ", "th", StringComparison.OrdinalIgnoreCase)
-            .Normalize(NormalizationForm.FormD)
-            .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark))
-            .Normalize(NormalizationForm.FormC);
+        return LatinWords.Replace(text, word => string.Concat(word.Value.Normalize(NormalizationForm.FormKD)
+            .Where(char.IsLetter).Select(letter => char.ToLowerInvariant(letter) switch
+            {
+                'ß' => "ss", 'ø' => "o", 'ł' => "l", 'æ' => "ae", 'œ' => "oe", 'ı' => "i",
+                'đ' or 'ð' => "d", 'þ' => "th", 'ə' or 'ɛ' => "e", 'ŋ' => "ng", 'ƒ' => "f",
+                'ʃ' => "sh", 'ʒ' => "zh", 'ħ' => "h", 'ŧ' => "t",
+                _ => letter.ToString()
+            })));
     }
 }

@@ -327,8 +327,35 @@ public class Program
         Check(localizedTeams.Contains("بایرن مونیخ – الغرافه"), "Board uses Persian spellings for known provider variants");
         knownTeamsMatch.AwayTeam = "Futbol Žilina";
         var unknownTeam = formatter.Format([knownTeamsMatch], null);
-        Check(WebUtility.HtmlDecode(unknownTeam).Contains("بایرن مونیخ – Futbol Žilina"),
-            "An unmapped team keeps its source spelling");
+        Check(unknownTeam.Contains("بایرن مونیخ – " + PersianTeamNames.Translate("Futbol Žilina"))
+            && !unknownTeam.Contains("Žilina"), "An unmapped team is rendered in Persian");
+
+        var asianMatch = new MatchDto
+        {
+            CompetitionName = "لیگ نخبگان آسیا", HomeTeam = "Jeonbuk Hyundai Motors FC", AwayTeam = "Gamba Osaka",
+            Status = MatchStatus.Live, HomeScore = 1, AwayScore = 0,
+            Events = [new MatchEvent { Type = "goal", Team = "Jeonbuk Hyundai Motors FC", Minute = 49 }]
+        };
+        var asianText = formatter.Format([asianMatch], null);
+        Check(asianText.Contains("جونبوک هیوندای موتورز <b>۱–۰</b> گامبا اوساکا")
+            && asianText.Contains("گل جونبوک هیوندای موتورز") && !asianText.Contains("Jeonbuk"),
+            "Asian team names are Persian in the score and event lines");
+        var namesFromOtherCompetitions = new Dictionary<string, string>
+        {
+            ["Bodø/Glimt"] = "بودو گلیمت", ["FK Qarabağ"] = "قره‌باغ", ["Club Brugge KV"] = "کلوب بروژ",
+            ["Kyoto Sanga F.C."] = "کیوتو سانگا", ["Johor Darul Ta’zim FC"] = "جوهور دارالتعظیم",
+            ["Côte d’Ivoire"] = "ساحل عاج", ["Curaçao"] = "کوراسائو", ["Türkiye"] = "ترکیه",
+            ["ＦＣ Ｓｅｏｕｌ"] = "اف‌سی سئول"
+        };
+        Check(namesFromOtherCompetitions.All(team => PersianTeamNames.Translate(team.Key) == team.Value),
+            "Asian and European clubs and World Cup teams use canonical Persian names across provider variants");
+        asianMatch.HomeTeamFa = "جونبوک Hyundai";
+        asianMatch.AwayTeam = "Łódź ＦＣ";
+        asianMatch.Events[0].Team = "Łódź FC";
+        var normalized = WebUtility.HtmlDecode(formatter.Format([asianMatch], null).Replace("<b>", "").Replace("</b>", ""));
+        Check(normalized.Contains("جونبوک هیوندای موتورز") && normalized.Contains("گل لودز اف‌سی")
+            && !System.Text.RegularExpressions.Regex.IsMatch(normalized, "[A-Za-zŁóźＦＣ]"),
+            "Mixed cached names and unknown team names are Persian in the entire rendered board");
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
         var beforeMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc.AddSeconds(-1));
         var afterMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc);
@@ -368,15 +395,26 @@ public class Program
             && !refreshed.Contains("واکشی") && !refreshed.Contains("ناموفق"), "Board only shows match and update information");
         finishedMatch.Statistics = new MatchStatistics(new(58, 42), null, null, null);
         finishedMatch.Events.Add(new MatchEvent { Type = "goal", Team = finishedMatch.HomeTeam, Minute = 72 });
+        finishedMatch.RecentEvents = [new MatchEvent { Type = "redcard", Minute = 90 }];
         var archive = LiveBoardMessageFormatter.FormatYesterday(staleFetch.AddDays(-1), [finishedMatch]);
         var combined = formatter.Format([liveMatch], staleFetch, boardTime: staleFetch, yesterday: archive);
         var quote = combined.IndexOf("<blockquote expandable>", StringComparison.Ordinal);
         Check(quote > 0 && combined[..quote].Contains("بازی‌های زنده")
             && combined[quote..].Contains("پنجشنبه ۵ آذر ۱۴۰۵")
-            && combined[quote..].Contains("⚽ گل")
-            && combined[quote..].Contains("مالکیت توپ")
+            && combined[quote..].Contains("بایرن مونیخ <b>۳–۲</b> بوروسیا دورتموند")
+            && !combined[quote..].Contains("⚽ گل")
+            && !combined[quote..].Contains("مالکیت توپ")
             && combined.EndsWith("</blockquote>", StringComparison.Ordinal),
-            "Yesterday's local date, goals and final statistics render inside Telegram's expandable quote");
+            "Yesterday's local date and final score render without details inside Telegram's expandable quote");
+        var finishedToday = formatter.Format([finishedMatch], null, animateEvents: true);
+        Check(finishedToday.Contains("پایان") && !finishedToday.Contains("مالکیت توپ") && !finishedToday.Contains("⚽ گل")
+            && !finishedToday.Contains("تازه") && !finishedToday.Contains("<video"), "Today's finished match also displays only its result");
+
+        var ongoing = formatter.Format([upcomingMatch, asianMatch, liveMatch], null, animateEvents: true);
+        const string liveVideo = "<video src=\"tg://video?id=live\"></video>";
+        Check(ongoing.Contains("بورد زندهٔ فوتبال") && ongoing.Split(liveVideo, StringSplitOptions.None).Length == 4
+            && ongoing.LastIndexOf(liveVideo, StringComparison.Ordinal) < ongoing.IndexOf("برنامهٔ بازی‌های امروز", StringComparison.Ordinal),
+            "The board and each live match play a live animation even without recent events");
         var animated = formatter.Format([changedMatch], staleFetch, boardTime: staleFetch,
             yesterday: archive, animateEvents: true);
         const string goalVideo = "<video src=\"tg://video?id=goal\"></video>";

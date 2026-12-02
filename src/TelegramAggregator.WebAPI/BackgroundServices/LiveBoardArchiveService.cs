@@ -15,22 +15,24 @@ public sealed class LiveBoardArchiveService(
     private readonly ConcurrentDictionary<string, List<MatchDto>> _results = new();
     private volatile ArchiveMessage _message;
 
-    internal string GetText(DateTimeOffset now)
+    internal ArchiveMessage GetBoard(DateTimeOffset now)
     {
         var message = _message;
-        return message?.TodayStart == LiveBoardMatchDay.GetUtcBounds(now).Start ? message.Text : null;
+        return message?.TodayStart == LiveBoardMatchDay.GetUtcBounds(now).Start ? message : null;
     }
 
     internal Task WaitForChangeAsync(TimeSpan timeout, CancellationToken ct) => _changed.WaitAsync(timeout, ct);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (appSettings.Value.LiveBoardSettings.ChannelId == 0)
+        var settings = appSettings.Value.LiveBoardSettings;
+        if (settings.ChannelId == 0)
             return;
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var today = LiveBoardMatchDay.GetUtcBounds(DateTimeOffset.UtcNow);
+            var started = DateTimeOffset.UtcNow;
+            var today = LiveBoardMatchDay.GetUtcBounds(started);
             var yesterday = LiveBoardMatchDay.GetUtcBounds(today.Start.AddTicks(-1)).Start;
             if (_message?.TodayStart != today.Start)
                 _results.Clear();
@@ -46,19 +48,26 @@ public sealed class LiveBoardArchiveService(
                 logger.LogWarning(ex, "Could not refresh yesterday's live board results.");
             }
 
-            var message = new ArchiveMessage(today.Start,
-                LiveBoardMessageFormatter.FormatYesterday(
-                    yesterday, _results.Values.SelectMany(matches => matches).ToList(), refreshIncomplete: !complete));
-            if (_message?.TodayStart != message.TodayStart || _message.Text != message.Text)
+            var matches = _results.Values.SelectMany(list => list).ToList();
+            var live = matches.Where(match => match.Status.IsInProgress()).ToList();
+            var archived = matches.Where(match => !match.Status.IsInProgress()).ToList();
+            var text = archived.Count > 0 || live.Count == 0 || !complete
+                ? LiveBoardMessageFormatter.FormatYesterday(yesterday, archived, refreshIncomplete: !complete)
+                : null;
+            var previous = _message;
+            _message = new ArchiveMessage(today.Start, text, live);
+            if (previous?.TodayStart != today.Start || previous.Text != text ||
+                previous.LiveMatches.Count > 0 || live.Count > 0)
             {
-                _message = message;
                 if (_changed.CurrentCount == 0)
                     _changed.Release();
             }
 
-            var stillInProgress = _results.Values.Any(matches => matches.Any(match => match.Status.IsInProgress()));
-            var delay = TimeSpan.FromMinutes(complete && !stillInProgress ? 15 : 1);
-            var untilMidnight = today.End - DateTimeOffset.UtcNow;
+            var now = DateTimeOffset.UtcNow;
+            var delay = live.Count > 0
+                ? TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds - (now - started).TotalSeconds))
+                : TimeSpan.FromMinutes(complete ? 15 : 1);
+            var untilMidnight = today.End - now;
             if (untilMidnight > TimeSpan.Zero)
                 await Task.Delay(untilMidnight < delay ? untilMidnight : delay, stoppingToken);
         }
@@ -87,7 +96,10 @@ public sealed class LiveBoardArchiveService(
                     {
                         match.CompetitionDisplayOrder = competition.DisplayOrder;
                         if (previousMatches != null && previousMatches.TryGetValue(match.SourceMatchId, out var priorMatch))
+                        {
                             LiveBoardUpdates.PreserveMatchDetails(match, priorMatch);
+                            LiveBoardUpdates.UpdateHighlights(match, priorMatch, DateTimeOffset.UtcNow);
+                        }
                     }
 
                     if (matches.Any(match => match.DetailRefreshFailed))
@@ -105,9 +117,5 @@ public sealed class LiveBoardArchiveService(
         return failures == 0;
     }
 
-    private sealed class ArchiveMessage(DateTimeOffset todayStart, string text)
-    {
-        public DateTimeOffset TodayStart { get; } = todayStart;
-        public string Text { get; } = text;
-    }
+    internal sealed record ArchiveMessage(DateTimeOffset TodayStart, string Text, IReadOnlyList<MatchDto> LiveMatches);
 }

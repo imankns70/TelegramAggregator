@@ -10,9 +10,9 @@ namespace TelegramAggregator.WebAPI.Services.LiveBoard;
 internal sealed class EditAnimatedBoardRequest(long chatId, int messageId, string html)
     : RequestBase<Message>("editMessageText")
 {
-    private static readonly string[] EventTypes = ["goal", "redcard"];
+    private static readonly string[] AnimationIds = ["live", "goal", "redcard"];
 
-    internal static bool HasAnimation(string html) => EventTypes.Any(type => References(html, type));
+    internal static bool HasAnimation(string html) => AnimationIds.Any(id => References(html, id));
 
     public override HttpContent ToHttpContent()
     {
@@ -20,15 +20,15 @@ internal sealed class EditAnimatedBoardRequest(long chatId, int messageId, strin
         try
         {
             var media = new List<object>();
-            foreach (var type in EventTypes.Where(type => References(html, type)))
+            foreach (var id in AnimationIds.Where(id => References(html, id)))
             {
-                var resource = $"TelegramAggregator.WebAPI.Services.LiveBoard.Animations.{type}.gif";
+                var resource = $"TelegramAggregator.WebAPI.Services.LiveBoard.Animations.{id}.gif";
                 var stream = typeof(EditAnimatedBoardRequest).Assembly.GetManifestResourceStream(resource)
-                    ?? throw new InvalidOperationException($"Missing live board animation asset {type}.");
+                    ?? throw new InvalidOperationException($"Missing live board animation asset {id}.");
                 var file = new StreamContent(stream);
                 file.Headers.ContentType = new MediaTypeHeaderValue("image/gif");
-                form.Add(file, type, $"{type}.gif");
-                media.Add(new { id = type, media = new { type = "animation", media = $"attach://{type}" } });
+                form.Add(file, id, $"{id}.gif");
+                media.Add(new { id, media = new { type = "animation", media = $"attach://{id}" } });
             }
 
             form.Add(new StringContent(chatId.ToString(System.Globalization.CultureInfo.InvariantCulture)), "chat_id");

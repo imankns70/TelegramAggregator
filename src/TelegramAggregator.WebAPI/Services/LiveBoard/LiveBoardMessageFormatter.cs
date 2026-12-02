@@ -15,12 +15,14 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 {
     private const int MessageLimit = 4096;
     private const string RightToLeft = "\u200F";
+    private const string LiveAnimation = "<video src=\"tg://video?id=live\"></video>";
 
     public string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
         string? yesterday = null, bool animateEvents = false, bool refreshIncomplete = false)
     {
-        var heading = new StringBuilder(FormatHeading(boardTime ?? DateTimeOffset.UtcNow, liveRefreshSeconds));
+        var hasLiveMatches = matches.Any(match => match.Status.IsInProgress());
+        var heading = new StringBuilder(FormatHeading(boardTime ?? DateTimeOffset.UtcNow, liveRefreshSeconds, hasLiveMatches));
         heading.AppendLine();
         if (lastFetch is { } fetchedAt)
             heading.AppendLine($"🕒 آخرین به‌روزرسانی {FormatClock(fetchedAt)} به وقت تهران");
@@ -30,16 +32,17 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 ? "\nبه‌روزرسانی بازی‌های امروز فعلاً ممکن نیست."
                 : "\nاطلاعات بعضی بازی‌ها ممکن است به‌روز نباشد.");
 
-        if (matches.Count > 0 && matches.All(match => match.Status.IsInProgress()))
-            heading.AppendLine("\n🔴 <b>بازی‌های زنده</b>");
-        else if (matches.Count > 0)
-            heading.AppendLine("\n📅 <b>برنامهٔ بازی‌های امروز</b>");
-        else if (!refreshIncomplete)
+        if (matches.Count == 0 && !refreshIncomplete)
             heading.AppendLine("\nفعلاً بازی‌ای برای امروز در دسترس نیست.");
 
         var suffix = yesterday == null ? "" : $"\n\n<blockquote expandable>{yesterday}</blockquote>";
-        var today = RenderBoard(heading.ToString(), matches, MessageLimit - suffix.Length, animateEvents: animateEvents);
-        if (!animateEvents)
+        var animateLive = animateEvents && hasLiveMatches;
+        if (animateLive)
+            heading.AppendLine(LiveAnimation);
+
+        var today = RenderBoard(heading.ToString(), matches, MessageLimit - suffix.Length, showLiveDetails: true,
+            animateLive: animateLive);
+        if (!animateLive)
             return today + suffix;
 
         var rich = ToRichParagraphs(today);
@@ -57,18 +60,19 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         else if (matches.Count == 0)
             heading.AppendLine("فعلاً بازی‌ای برای دیروز در دسترس نیست.");
 
-        return RenderBoard(heading.ToString(), matches, 1750, includeArchiveStatistics: true);
+        return RenderBoard(heading.ToString(), matches, 1750);
     }
 
     private static string RenderBoard(string heading, List<MatchDto> matches, int messageLimit,
-        bool includeArchiveStatistics = false, bool animateEvents = false)
+        bool showLiveDetails = false, bool animateLive = false)
     {
-        var sections = matches.OrderBy(match => match.CompetitionDisplayOrder)
+        var sections = matches.OrderByDescending(match => showLiveDetails && match.Status.IsInProgress())
+            .ThenBy(match => match.CompetitionDisplayOrder)
             .ThenBy(match => match.CompetitionName, StringComparer.Ordinal)
             .ThenBy(match => match.StartUtc)
             .ThenBy(match => match.SourceMatchId, StringComparer.Ordinal)
             .Select(match => (Icon: CompetitionIcon(match.SourceCompetitionId), Match: match))
-            .GroupBy(row => (row.Match.CompetitionName, row.Icon))
+            .GroupBy(row => (IsLive: showLiveDetails && row.Match.Status.IsInProgress(), row.Match.CompetitionName, row.Icon))
             .ToList();
 
         var full = Render(matches.Count, withEvents: true, withStatistics: true);
@@ -104,30 +108,41 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         {
             var text = new StringBuilder(heading);
             var remaining = limit;
+            bool? liveSection = null;
             foreach (var section in sections)
             {
                 if (remaining == 0)
                     break;
+
+                if (showLiveDetails && liveSection != section.Key.IsLive)
+                {
+                    liveSection = section.Key.IsLive;
+                    text.AppendLine(section.Key.IsLive ? "\n🔴 <b>بازی‌های زنده</b>" : "\n📅 <b>برنامهٔ بازی‌های امروز</b>");
+                }
 
                 var name = HtmlEncode(PersianTeamNames.Translate(section.Key.CompetitionName));
                 text.AppendLine($"\n{section.Key.Icon} <b>{name}</b>");
                 foreach (var row in section.Take(remaining))
                 {
                     var matchLine = FormatMatchLine(row.Match);
-                    var highlighted = withHighlights && row.Match.RecentEvents.Count > 0;
-                    text.AppendLine(highlighted ? $"✨ {matchLine}" : matchLine);
+                    var highlighted = section.Key.IsLive && withHighlights && row.Match.RecentEvents.Count > 0;
+                    var marker = section.Key.IsLive ? "🔴 " : "";
+                    text.AppendLine(highlighted ? $"{marker}✨ {matchLine}" : marker + matchLine);
+                    if (animateLive && section.Key.IsLive)
+                        text.AppendLine(LiveAnimation);
+
                     if (highlighted)
                     {
                         AppendHighlights(text, row.Match);
-                        if (animateEvents && row.Match.Status.IsInProgress())
+                        if (animateLive)
                         {
                             foreach (var type in row.Match.RecentEvents.Select(e => e.Type).Where(IsAnimatedEvent).Distinct())
                                 text.AppendLine($"<video src=\"tg://video?id={type}\"></video>");
                         }
                     }
-                    if (withEvents)
+                    if (section.Key.IsLive && withEvents)
                         AppendEvents(text, row.Match);
-                    if (withStatistics && (includeArchiveStatistics || row.Match.Status.IsInProgress())
+                    if (section.Key.IsLive && withStatistics
                         && row.Match.Statistics is { } statistics)
                         AppendStatistics(text, statistics);
                     remaining--;
@@ -149,10 +164,11 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             .Where(line => line.Length != 0)
             .Select(line => line.StartsWith("<video ", StringComparison.Ordinal) ? line : $"<p>{line}</p>"));
 
-    internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds)
+    internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds, bool isLive = false)
     {
         var interval = ToPersianNumerals(Math.Max(1, liveRefreshSeconds).ToString());
-        return $"⚽ <b>فوتبال امروز</b>\n📅 {FormatDate(boardTime)}\n" +
+        var title = isLive ? "🔴 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
+        return $"{title}\n📅 {FormatDate(boardTime)}\n" +
             $"🔄 هنگام بازی، وضعیت مسابقه‌ها حدود هر {interval} ثانیه بررسی می‌شود.";
     }
 
@@ -239,8 +255,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     private static string TeamName(string original, string persian, string fallback)
     {
-        var name = string.IsNullOrWhiteSpace(persian) ? original : persian;
-        return HtmlEncode(PersianTeamNames.TranslateTeam(string.IsNullOrWhiteSpace(name) ? fallback : name));
+        var name = string.IsNullOrWhiteSpace(original) ? fallback : original;
+        return HtmlEncode(PersianTeamNames.TranslateTeam(name, persian));
     }
 
     private static string FormatTimePart(MatchDto match) => match.Status switch
