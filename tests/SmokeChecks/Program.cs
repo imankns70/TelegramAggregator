@@ -59,6 +59,15 @@ public class Program
             ShortDescription = "گزارش اولیه درباره وضعیت او منتشر شده است.", PubDate = rankingTime.AddMinutes(-2) };
         Check(NewsRanker.Score(uncertainInjury, [], rankingTime).Total <= 45,
             "An injury framed as a question is not ranked as confirmed");
+        const string paralympicTitle = "دورخیز مرد شماره ۲ ورزش برای صندلی ریاست کمیته پارالمپیک";
+        const string paralympicSummary = "کاندیداتوری نفر دوم ورزش ایران برای ریاست کمیته پارالمپیک اعلام شد.";
+        var blockedSports = new[] { "پارالمپیک", "پاراالمپیک", "کمیته المپیک", "کمیته ملی المپیک" };
+        Check(NewsEligibility.GetRejectionReason(paralympicTitle, paralympicSummary, blockedSports, []) is not null,
+            "Paralympic committee politics is rejected before ranking");
+        Check(NewsEligibility.GetRejectionReason("انتخابات کمیته ملی المپیک", "نامزدها ثبت نام کردند", blockedSports, []) is not null,
+            "Olympic committee politics is rejected before ranking");
+        Check(NewsEligibility.GetRejectionReason("صعود تیم فوتبال به المپیک", "بازی حساس فوتبال مردان", blockedSports, []) is null,
+            "Men's Olympic football remains eligible");
 
         const string feedUrl = "https://www.varzesh3.ir/rss/all";
         var publishedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds());

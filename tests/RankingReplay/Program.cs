@@ -1,5 +1,6 @@
 #nullable enable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,6 +9,16 @@ using TelegramAggregator.WebAPI.Infrastructure;
 using TelegramAggregator.WebAPI.Models.Entities;
 
 var jsonPath = args.Length >= 2 && args[0] == "--json" ? args[1] : null;
+var sourceDirectory = new DirectoryInfo(Directory.GetCurrentDirectory());
+while (sourceDirectory is not null && !File.Exists(Path.Combine(sourceDirectory.FullName,
+           "src", "TelegramAggregator.WebAPI", "appsettings.json")))
+    sourceDirectory = sourceDirectory.Parent;
+if (sourceDirectory is null)
+    throw new FileNotFoundException("Run the replay from the repository directory or a child directory.");
+var settings = new ConfigurationBuilder().AddJsonFile(Path.Combine(sourceDirectory.FullName,
+    "src", "TelegramAggregator.WebAPI", "appsettings.json")).Build();
+var otherSportsKeywords = settings.GetSection("FootbalForiSettings:OtherSportsKeywords").Get<string[]>() ?? [];
+var womenKeywords = settings.GetSection("FootbalForiSettings:WomenKeywords").Get<string[]>() ?? [];
 var days = args.Length > 0 && int.TryParse(args[0], out var parsedDays)
     ? Math.Clamp(parsedDays, 1, 14) : 3;
 try
@@ -69,7 +80,9 @@ for (var slot = since.AddMinutes(20); slot <= now; slot = slot.AddMinutes(20))
     var candidates = news.Where(n => n.PubDate >= cutoff && n.PubDate <= slot
         && n.InsertDate >= cutoff && n.InsertDate <= slot
         && n.Histories.Any(h => h.NewsStatusId == 3 && h.InsertDate <= slot)
-        && !n.Histories.Any(h => (h.NewsStatusId == 4 || h.NewsStatusId == 2 || h.NewsStatusId == 5) && h.InsertDate <= slot))
+        && !n.Histories.Any(h => (h.NewsStatusId == 4 || h.NewsStatusId == 2 || h.NewsStatusId == 5) && h.InsertDate <= slot)
+        && NewsEligibility.GetRejectionReason(n.Title, n.ShortDescription,
+            otherSportsKeywords, womenKeywords) is null)
         .ToList();
     if (candidates.Count < 2)
         continue;

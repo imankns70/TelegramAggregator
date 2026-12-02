@@ -145,23 +145,17 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
                 int sportSourceId = NewsUrl.GetSourceId(item.Link);
 
-
-                string decayReason = otherSportsKeywords
-                    .FirstOrDefault(k => text.Contains(k.ToLowerInvariant()));
-
-                if (!string.IsNullOrWhiteSpace(decayReason))
+                var nonFootballReason = NewsEligibility.GetRejectionReason(
+                    item.Title, item.ShortDescription, otherSportsKeywords, womenKeywords);
+                if (nonFootballReason is not null)
                 {
-                    decayList.Add((decayReason, item));
+                    decayList.Add((nonFootballReason, item));
                     continue;
                 }
-                else if (videoKeywords.Any(k => text.Contains(k.ToLowerInvariant())))
+
+                if (videoKeywords.Any(k => text.Contains(k.ToLowerInvariant())))
                 {
                     decayList.Add(("عنوان ویدئو", item));
-                    continue;
-                }
-                else if (womenKeywords.Any(k => text.Contains(k.ToLowerInvariant())))
-                {
-                    decayList.Add(("فوتبال بانوان", item));
                     continue;
                 }
                 else if (text.Contains("ترکیب رسمی")) decayList.Add(("ترکیب رسمی", item));
@@ -218,6 +212,13 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 .OrderByDescending(n => n.Score)
                 .ThenByDescending(n => n.PubDate)
                 .ToListAsync(ct);
+
+            var otherSportsKeywords = _configuration.GetSection("FootbalForiSettings:OtherSportsKeywords")
+                .Get<string[]>() ?? [];
+            var womenKeywords = _configuration.GetSection("FootbalForiSettings:WomenKeywords")
+                .Get<string[]>() ?? [];
+            candidates = candidates.Where(n => NewsEligibility.GetRejectionReason(
+                n.Title, n.ShortDescription, otherSportsKeywords, womenKeywords) is null).ToList();
 
             if (candidates.Count == 0)
                 return null;

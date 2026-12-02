@@ -12,6 +12,7 @@
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/CaptionMakerExtension.cs" Link="CaptionMakerExtension.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsUrl.cs" Link="NewsUrl.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsRanker.cs" Link="NewsRanker.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsEligibility.cs" Link="NewsEligibility.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/TextSimilarity.cs" Link="TextSimilarity.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/TextCleaner.cs" Link="TextCleaner.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/NewsItem.cs" Link="NewsItem.cs" />
