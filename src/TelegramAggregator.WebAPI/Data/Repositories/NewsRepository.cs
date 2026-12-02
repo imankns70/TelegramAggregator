@@ -13,10 +13,12 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
     {
         private readonly TelegramAggregatorContext _context;
         private readonly ILogger<NewsRepository> _logger;
-        public NewsRepository(TelegramAggregatorContext context, ILogger<NewsRepository> logger)
+        private readonly IConfiguration _configuration;
+        public NewsRepository(TelegramAggregatorContext context, ILogger<NewsRepository> logger, IConfiguration configuration)
         {
             _context = context;
             _logger = logger;
+            _configuration = configuration;
         }
 
         public IQueryable<News> GetAll()
@@ -207,16 +209,45 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         }
         public async Task<News> GetBestNews(CancellationToken ct)
         {
-            var cutoff = News.GetPublicationCutoff(DateTimeOffset.UtcNow);
-            var item = await GetAll()
+            var now = DateTimeOffset.UtcNow;
+            var cutoff = News.GetPublicationCutoff(now);
+            var candidates = await GetAll()
                 .Include(n => n.Histories)
                 .Where(n => n.NewsStatusId == StatusEnumeration.InQueue.Id
                     && n.PubDate >= cutoff && n.InsertDate >= cutoff)
                 .OrderByDescending(n => n.Score)
-                .ThenByDescending(n => n.PubDate)  // newest first among equal scores
-                .FirstOrDefaultAsync(ct);
+                .ThenByDescending(n => n.PubDate)
+                .ToListAsync(ct);
 
-            return item;
+            if (candidates.Count == 0)
+                return null;
+
+            var legacy = candidates[0];
+            var recentlySent = await GetAll().AsNoTracking()
+                .Where(n => n.NewsStatusId == StatusEnumeration.Sent.Id && n.SentDate >= now.AddHours(-6))
+                .OrderByDescending(n => n.SentDate)
+                .Take(100)
+                .Select(n => new News
+                {
+                    Id = n.Id,
+                    Title = n.Title,
+                    ShortDescription = n.ShortDescription
+                })
+                .ToListAsync(ct);
+            var ranked = candidates
+                .Select(n => (News: n, Rank: NewsRanker.Score(n, recentlySent, now)))
+                .OrderByDescending(item => item.Rank.Total)
+                .ThenByDescending(item => item.News.PubDate)
+                .First();
+
+            _logger.LogInformation(
+                "Ranking comparison | CandidateCount={CandidateCount} LegacyId={LegacyId} LegacyScore={LegacyScore} NewId={NewId} NewScore={NewScore} EventType={EventType} Impact={Impact} Novelty={Novelty} Reach={Reach} Timeliness={Timeliness} Detail={Detail}",
+                candidates.Count, legacy.Id, legacy.Score, ranked.News.Id, ranked.Rank.Total,
+                ranked.Rank.EventType, ranked.Rank.Impact, ranked.Rank.Novelty, ranked.Rank.Reach,
+                ranked.Rank.Timeliness, ranked.Rank.Detail);
+
+            var mode = _configuration["Ranking:Mode"] ?? "Shadow";
+            return mode.Equals("Active", StringComparison.OrdinalIgnoreCase) ? ranked.News : legacy;
         }
 
         public async Task PublishedAsync(News news, CancellationToken ct)

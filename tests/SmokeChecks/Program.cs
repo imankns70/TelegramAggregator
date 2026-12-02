@@ -18,6 +18,48 @@ public class Program
         Check(NewsUrl.GetSourceId("https://www.varzesh3.ir/news/123") == 1, "New Varzesh3 domain uses the existing source ID");
         Check(NewsUrl.GetSourceId("https://www.varzesh3.com/news/123") == 1, "Legacy Varzesh3 links still use the same ID");
 
+        var rankingTime = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var decisiveResult = new News { Id = 1, Title = "صعود تیم کم‌نام‌ونشان به فینال", ShortDescription =
+            "این تیم با پیروزی در بازی برگشت به فینال مسابقات رسید و حریف بعدی آن مشخص شد.", PubDate = rankingTime.AddMinutes(-10) };
+        var repeatedRumor = new News { Id = 2, Title = "شایعه انتقال ستاره بزرگ", ShortDescription =
+            "احتمال انتقال این بازیکن مطرح شده اما هیچ باشگاهی آن را تأیید نکرده است.", PubDate = rankingTime.AddMinutes(-5) };
+        Check(NewsRanker.Score(decisiveResult, [], rankingTime).Total >
+            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
+            "Decisive result outranks an unconfirmed transfer rumor");
+        var officialTransfer = new News { Id = 3, Title = "انتقال رسمی ستاره بزرگ", ShortDescription =
+            "باشگاه اعلام کرد قرارداد بازیکن امضا شده و او از مسابقه بعدی به تیم اضافه خواهد شد.", PubDate = rankingTime.AddMinutes(-5) };
+        Check(NewsRanker.Score(officialTransfer, [], rankingTime).Total >
+            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
+            "Official confirmation outranks a transfer rumor");
+        var punditRumor = new News { Id = 5, Title = "احتمال انتقال بازیکن مشهور", ShortDescription =
+            "یک خبرنگار اعلام کرد احتمال دارد این انتقال انجام شود اما باشگاه هنوز واکنشی نداشته است.", PubDate = rankingTime.AddMinutes(-2) };
+        Check(NewsRanker.Score(punditRumor, [], rankingTime).Total <= 45,
+            "A reporter saying 'announced' is not official confirmation");
+        var previouslySent = new News { Id = 4, Title = decisiveResult.Title, PubDate = rankingTime.AddMinutes(-20) };
+        Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Novelty == 0,
+            "A repeated event loses its novelty score");
+        Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Total <
+            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
+            "An already published event cannot dominate the next slot");
+        Check(NewsRanker.Score(officialTransfer, [repeatedRumor], rankingTime).Novelty > 0,
+            "An official update keeps novelty after a rumor");
+        var unrelated = new News { Id = 6, Title = "جلسه داوران لیگ برای مسابقات هفته آینده برگزار شد",
+            PubDate = rankingTime.AddMinutes(-20) };
+        Check(NewsRanker.Score(decisiveResult, [unrelated], rankingTime).Novelty == 20,
+            "Different length alone does not make unrelated headlines duplicates");
+        var otherSport = new News { Id = 7, Title = "پیروزی قاطع تیم والیبال در لیگ قهرمانان",
+            ShortDescription = "تیم والیبال پس از یک مسابقه حساس برنده شد.", PubDate = rankingTime.AddMinutes(-2) };
+        Check(NewsRanker.Score(otherSport, [], rankingTime).Total <= 5,
+            "Other sports do not win the football ranking");
+        var mereQuote = new News { Id = 8, Title = "سرمربی گفت با یک پیروزی به صدر نمی‌رسیم",
+            ShortDescription = "او در نشست خبری درباره شرایط تیم صحبت کرد.", PubDate = rankingTime.AddMinutes(-2) };
+        Check(NewsRanker.Score(mereQuote, [], rankingTime).EventType != "MatchOrCompetition",
+            "A quoted victory is not a match result");
+        var uncertainInjury = new News { Id = 9, Title = "ستاره تیم ادامه فصل را از دست داد؟",
+            ShortDescription = "گزارش اولیه درباره وضعیت او منتشر شده است.", PubDate = rankingTime.AddMinutes(-2) };
+        Check(NewsRanker.Score(uncertainInjury, [], rankingTime).Total <= 45,
+            "An injury framed as a question is not ranked as confirmed");
+
         const string feedUrl = "https://www.varzesh3.ir/rss/all";
         var publishedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds());
         var rss = $"""
