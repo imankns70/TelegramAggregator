@@ -58,7 +58,19 @@ namespace TelegramAggregator.WebAPI.Services
                         if (hrefs.Count >= MaxItems) break;
                     }
 
-                    var tasks = hrefs.Select(href => TryExtractNewsItemAsync(context, href, ct));
+                    using var pageLimit = new SemaphoreSlim(2);
+                    var tasks = hrefs.Select(async href =>
+                    {
+                        await pageLimit.WaitAsync(ct);
+                        try
+                        {
+                            return await TryExtractNewsItemAsync(context, href, ct);
+                        }
+                        finally
+                        {
+                            pageLimit.Release();
+                        }
+                    }).ToArray();
                     var results = await Task.WhenAll(tasks);
 
                     foreach (var newsItem in results)

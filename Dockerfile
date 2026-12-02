@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
 WORKDIR /source
 COPY src/TelegramAggregator.WebAPI/TelegramAggregator.WebAPI.csproj src/TelegramAggregator.WebAPI/
@@ -16,10 +15,10 @@ ENV ASPNETCORE_HTTP_PORTS=8080 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # Use the browser revision selected by the published Playwright package.
-RUN --mount=type=bind,from=build,source=/publish/.playwright,target=/tmp/playwright \
-    /tmp/playwright/node/linux-*/node /tmp/playwright/package/cli.js install --with-deps --only-shell chromium \
+COPY --from=build /publish/.playwright /tmp/playwright
+RUN /tmp/playwright/node/linux-*/node /tmp/playwright/package/cli.js install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /tmp/playwright /var/lib/apt/lists/*
 
 COPY --from=build /publish/ ./
 USER $APP_UID

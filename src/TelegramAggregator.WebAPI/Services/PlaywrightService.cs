@@ -15,7 +15,7 @@ public class PlaywrightService : IPlaywrightService, IAsyncDisposable
             return await pw.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
             {
                 Headless = true,
-                Args = new[] { "--no-sandbox", "--disable-setuid-sandbox" }
+                Args = new[] { "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage" }
             });
         });
     }
