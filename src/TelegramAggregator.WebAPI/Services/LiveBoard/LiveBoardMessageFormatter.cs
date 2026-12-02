@@ -8,18 +8,17 @@ public interface ILiveBoardMessageFormatter
 {
     string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
-        string? yesterday = null, bool animateEvents = false, bool refreshIncomplete = false);
+        string? yesterday = null, bool refreshIncomplete = false);
 }
 
 public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 {
     private const int MessageLimit = 4096;
     private const string RightToLeft = "\u200F";
-    private const string LiveAnimation = "<video src=\"tg://video?id=live\"></video>";
 
     public string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
-        string? yesterday = null, bool animateEvents = false, bool refreshIncomplete = false)
+        string? yesterday = null, bool refreshIncomplete = false)
     {
         var hasLiveMatches = matches.Any(match => match.Status.IsInProgress());
         var heading = new StringBuilder(FormatHeading(boardTime ?? DateTimeOffset.UtcNow, liveRefreshSeconds, hasLiveMatches));
@@ -36,18 +35,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             heading.AppendLine("\nفعلاً بازی‌ای برای امروز در دسترس نیست.");
 
         var suffix = yesterday == null ? "" : $"\n\n<blockquote expandable>{yesterday}</blockquote>";
-        var animateLive = animateEvents && hasLiveMatches;
-        if (animateLive)
-            heading.AppendLine(LiveAnimation);
-
-        var today = RenderBoard(heading.ToString(), matches, MessageLimit - suffix.Length, showLiveDetails: true,
-            animateLive: animateLive);
-        if (!animateLive)
-            return today + suffix;
-
-        var rich = ToRichParagraphs(today);
-        return yesterday == null ? rich : rich +
-            $"<details><summary>🗓️ بازی‌های دیروز</summary>{ToRichParagraphs(yesterday[(yesterday.IndexOf('\n') + 1)..])}</details>";
+        var today = RenderBoard(heading.ToString(), matches, MessageLimit - suffix.Length, showLiveDetails: true);
+        return today + suffix;
     }
 
     internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches, bool refreshIncomplete = false)
@@ -64,7 +53,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     }
 
     private static string RenderBoard(string heading, List<MatchDto> matches, int messageLimit,
-        bool showLiveDetails = false, bool animateLive = false)
+        bool showLiveDetails = false)
     {
         var sections = matches.OrderByDescending(match => showLiveDetails && match.Status.IsInProgress())
             .ThenBy(match => match.CompetitionDisplayOrder)
@@ -128,18 +117,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                     var highlighted = section.Key.IsLive && withHighlights && row.Match.RecentEvents.Count > 0;
                     var marker = section.Key.IsLive ? "🔴 " : "";
                     text.AppendLine(highlighted ? $"{marker}✨ {matchLine}" : marker + matchLine);
-                    if (animateLive && section.Key.IsLive)
-                        text.AppendLine(LiveAnimation);
-
                     if (highlighted)
-                    {
                         AppendHighlights(text, row.Match);
-                        if (animateLive)
-                        {
-                            foreach (var type in row.Match.RecentEvents.Select(e => e.Type).Where(IsAnimatedEvent).Distinct())
-                                text.AppendLine($"<video src=\"tg://video?id={type}\"></video>");
-                        }
-                    }
                     if (section.Key.IsLive && withEvents)
                         AppendEvents(text, row.Match);
                     if (section.Key.IsLive && withStatistics
@@ -155,14 +134,6 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             return text.ToString().TrimEnd();
         }
     }
-
-    internal static bool IsAnimatedEvent(string type) => type is "goal" or "redcard";
-
-    private static string ToRichParagraphs(string html) =>
-        string.Concat(html.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.TrimEnd('\r'))
-            .Where(line => line.Length != 0)
-            .Select(line => line.StartsWith("<video ", StringComparison.Ordinal) ? line : $"<p>{line}</p>"));
 
     internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds, bool isLive = false)
     {

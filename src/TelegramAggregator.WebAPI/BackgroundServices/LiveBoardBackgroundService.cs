@@ -137,13 +137,11 @@ public class LiveBoardBackgroundService(
         var yesterday = archiveBoard?.Text;
         var matchesToShow = SelectMatches(boardTime, archiveBoard?.LiveMatches ?? []);
         var refreshIncomplete = _calendarIncomplete || matchesToShow.Any(match => match.DetailRefreshFailed);
-        var animate = matchesToShow.Any(match => match.Status.IsInProgress());
         var content = formatter.Format(
-            matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday, animate, refreshIncomplete);
+            matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday, refreshIncomplete);
         try
         {
-            await PublishAsync(scope.ServiceProvider, repo, formatter, settings, matchesToShow, lastFetch, boardTime,
-                yesterday, refreshIncomplete, animate, content, ct);
+            await PublishAsync(scope.ServiceProvider, repo, settings, content, ct);
         }
         finally
         {
@@ -155,9 +153,8 @@ public class LiveBoardBackgroundService(
         }
     }
 
-    private async Task PublishAsync(IServiceProvider services, ILiveBoardRepository repo, ILiveBoardMessageFormatter formatter,
-        LiveBoardSettings settings, List<MatchDto> matchesToShow, DateTimeOffset? lastFetch, DateTimeOffset boardTime,
-        string yesterday, bool refreshIncomplete, bool animate, string content, CancellationToken ct)
+    private async Task PublishAsync(IServiceProvider services, ILiveBoardRepository repo,
+        LiveBoardSettings settings, string content, CancellationToken ct)
     {
         var bot = services.GetRequiredService<ITelegramBotClient>();
         var messageId = _pinnedMessageId ??= await EnsureBoardMessagePinnedAsync(services, repo, bot, settings, ct);
@@ -169,34 +166,8 @@ public class LiveBoardBackgroundService(
 
         try
         {
-            var published = false;
-            if (animate)
-            {
-                var rich = content;
-                if (EditAnimatedBoardRequest.HasAnimation(rich))
-                {
-                    try
-                    {
-                        await RetryEditAsync(
-                            () => bot.SendRequest(new EditAnimatedBoardRequest(settings.ChannelId, messageId, rich), ct), ct);
-                        published = true;
-                    }
-                    catch (ApiRequestException ex) when ((ex.ErrorCode is 400 or 403) &&
-                        !ex.Message.Contains("message is not modified", StringComparison.OrdinalIgnoreCase))
-                    {
-                        logger.LogWarning("Telegram declined the live board animation. Using the text update. {Reason}", ex.Message);
-                    }
-                }
-            }
-            if (!published)
-            {
-                var plain = animate
-                    ? formatter.Format(matchesToShow, lastFetch, settings.LiveRefreshSeconds, boardTime, yesterday,
-                        refreshIncomplete: refreshIncomplete)
-                    : content;
-                await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, plain,
-                    ParseMode.Html, cancellationToken: ct), ct);
-            }
+            await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, content,
+                ParseMode.Html, cancellationToken: ct), ct);
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 429)
         {

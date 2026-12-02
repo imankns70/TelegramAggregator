@@ -406,32 +406,27 @@ public class Program
             && !combined[quote..].Contains("مالکیت توپ")
             && combined.EndsWith("</blockquote>", StringComparison.Ordinal),
             "Yesterday's local date and final score render without details inside Telegram's expandable quote");
-        var finishedToday = formatter.Format([finishedMatch], null, animateEvents: true);
+        var finishedToday = formatter.Format([finishedMatch], null);
         Check(finishedToday.Contains("پایان") && !finishedToday.Contains("مالکیت توپ") && !finishedToday.Contains("⚽ گل")
             && !finishedToday.Contains("تازه") && !finishedToday.Contains("<video"), "Today's finished match also displays only its result");
 
-        var ongoing = formatter.Format([upcomingMatch, asianMatch, liveMatch], null, animateEvents: true);
-        const string liveVideo = "<video src=\"tg://video?id=live\"></video>";
-        Check(ongoing.Contains("بورد زندهٔ فوتبال") && ongoing.Split(liveVideo, StringSplitOptions.None).Length == 4
-            && ongoing.LastIndexOf(liveVideo, StringComparison.Ordinal) < ongoing.IndexOf("برنامهٔ بازی‌های امروز", StringComparison.Ordinal),
-            "The board and each live match play a live animation even without recent events");
-        var animated = formatter.Format([changedMatch], staleFetch, boardTime: staleFetch,
-            yesterday: archive, animateEvents: true);
-        const string goalVideo = "<video src=\"tg://video?id=goal\"></video>";
-        var animation = animated.IndexOf(goalVideo, StringComparison.Ordinal);
-        var archiveDetails = animated.IndexOf("<details><summary>🗓️ بازی‌های دیروز</summary>", StringComparison.Ordinal);
-        Check(animation > animated.IndexOf("تازه", StringComparison.Ordinal) && archiveDetails > animation
-            && !animated[archiveDetails..].Contains("<video")
-            && !animated.Contains("tg://video?id=redcard")
-            && !combined.Contains("<video"),
-            "Goal animation follows the live event, with yesterday kept in a collapsed text section");
+        var ongoing = formatter.Format([upcomingMatch, asianMatch, liveMatch], null);
+        Check(ongoing.Contains("بورد زندهٔ فوتبال") && ongoing.Contains("برنامهٔ بازی‌های امروز")
+            && !ongoing.Contains("<video"), "Live matches render as Telegram HTML text");
+        var highlighted = formatter.Format([changedMatch], staleFetch, boardTime: staleFetch,
+            yesterday: archive);
+        var archiveDetails = highlighted.IndexOf("<blockquote expandable>", StringComparison.Ordinal);
+        Check(highlighted.IndexOf("تازه", StringComparison.Ordinal) >= 0 && archiveDetails > 0
+            && !highlighted.Contains("<video") && highlighted.EndsWith("</blockquote>", StringComparison.Ordinal),
+            "Recent events and yesterday's results remain in the text board");
         var redCardMatch = new MatchDto
         {
             Status = MatchStatus.Live,
             RecentEvents = [new MatchEvent { Type = "redcard", Minute = 80 }]
         };
-        Check(formatter.Format([redCardMatch], null, animateEvents: true).Contains("tg://video?id=redcard"),
-            "A newly detected red card uses its own animation");
+        var redCardBoard = formatter.Format([redCardMatch], null);
+        Check(redCardBoard.Contains("تازه · اخراج") && !redCardBoard.Contains("<video"),
+            "A newly detected red card appears as text");
 
         // HTML encoding
         var encodedMatch = new MatchDto
@@ -528,7 +523,7 @@ public class Program
             && match.Events.Any(e => e.Type == "redcard" && e.Minute == 40 && e.Team == "Sepahan"),
             "The timeline fills missing events without duplicating goals from the match summary");
         var known = new MatchDto { Status = MatchStatus.Live, Minute = 60 };
-        var board = new LiveBoardMessageFormatter().Format([match], null, animateEvents: true);
+        var board = new LiveBoardMessageFormatter().Format([match], null);
         var row = board.IndexOf("دقیقهٔ ۶۵", StringComparison.Ordinal);
         Check(row >= 0 && !LiveBoardUpdates.IsEarlierMatchState(match, known) && LiveBoardUpdates.IsEarlierMatchState(known, match)
             && LiveBoardUpdates.IsEarlierMatchState(new MatchDto { Status = MatchStatus.Halftime }, match)
