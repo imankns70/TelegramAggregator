@@ -1,11 +1,10 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
 WORKDIR /source
-COPY src/TelegramAggregator.WebAPI/TelegramAggregator.WebAPI.csproj src/TelegramAggregator.WebAPI/
-RUN dotnet restore src/TelegramAggregator.WebAPI/TelegramAggregator.WebAPI.csproj
 COPY src/ src/
 RUN dotnet publish src/TelegramAggregator.WebAPI/TelegramAggregator.WebAPI.csproj \
-    -c Release --no-restore -o /publish \
-    && find /publish/.playwright/node -type f -name node -exec chmod a+x {} +
+    -c Release -o /publish \
+    && find /publish/.playwright/node -type f -name node -exec chmod a+x {} + \
+    && rm -rf /root/.nuget/packages /source/src/TelegramAggregator.WebAPI/bin /source/src/TelegramAggregator.WebAPI/obj
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
 WORKDIR /app
