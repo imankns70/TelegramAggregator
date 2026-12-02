@@ -537,7 +537,7 @@ public class Program
             """;
         var responses = new Dictionary<string, string>
         {
-            ["/fixtures"] = calendar,
+            ["/fixtures"] = calendar.Insert(1, "\"padding\":\"" + new string('x', 2_000_000) + "\","),
             ["/matches/123"] = final,
             ["/matches/456"] = live
         };
@@ -552,7 +552,7 @@ public class Program
         var previousDay = (await scraper.GetMatchesForDayAsync(competition, yesterday, CancellationToken.None)).Single();
         var currentDay = (await scraper.GetMatchesForDayAsync(competition, today, CancellationToken.None)).Single();
         Check(previousDay.SourceMatchId == "123" && previousDay.HasFinalDetails && currentDay.SourceMatchId == "456",
-            "Today and yesterday are assigned by Tehran kickoff date");
+            "A large FotMob page still supplies today's and yesterday's Tehran fixtures");
         var display = new LiveBoardMessageFormatter().Format([currentDay], null, boardTime: today);
         Check(currentDay.HomeScore == 5 && currentDay.Minute == 90 && display.Contains("دقیقهٔ ۹۰+۳"),
             "A newer match page supplies the score and minute, even with bidirectional formatting");

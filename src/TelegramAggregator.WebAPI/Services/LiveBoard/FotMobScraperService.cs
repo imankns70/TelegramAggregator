@@ -10,10 +10,9 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
 {
     private static readonly Uri BaseUrl = new("https://www.fotmob.com");
     private static readonly TimeSpan DetailBudget = TimeSpan.FromSeconds(12);
-    private static readonly Regex PageData = new(
-        """<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>(?<json>.*?)</script>""",
-        RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        TimeSpan.FromSeconds(1));
+    private static readonly Regex PageDataStart = new(
+        """<script\b[^>]*\sid\s*=\s*["']__NEXT_DATA__["'][^>]*>""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     public async Task<List<MatchDto>> GetMatchesForDayAsync(
         LiveBoardCompetition competition, DateTimeOffset day, CancellationToken ct,
@@ -128,11 +127,16 @@ public class FotMobScraperService(HttpClient http, ILogger<FotMobScraperService>
     private async Task<JsonElement> LoadPageAsync(string url, CancellationToken ct)
     {
         var html = await http.GetStringAsync(url, ct);
-        var pageData = PageData.Match(html);
+        var pageData = PageDataStart.Match(html);
         if (!pageData.Success)
             throw new InvalidOperationException("The response did not contain match data.");
 
-        using var document = JsonDocument.Parse(pageData.Groups["json"].Value);
+        var start = pageData.Index + pageData.Length;
+        var end = html.IndexOf("</script>", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0)
+            throw new InvalidOperationException("The response contained incomplete match data.");
+
+        using var document = JsonDocument.Parse(html.AsMemory(start, end - start));
         return document.RootElement.GetProperty("props").GetProperty("pageProps").Clone();
     }
 
