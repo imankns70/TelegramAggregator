@@ -211,6 +211,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                     && n.PubDate >= cutoff && n.InsertDate >= cutoff)
                 .OrderByDescending(n => n.Score)
                 .ThenByDescending(n => n.PubDate)
+                .Take(200)
                 .ToListAsync(ct);
 
             var otherSportsKeywords = _configuration.GetSection("FootbalForiSettings:OtherSportsKeywords")
