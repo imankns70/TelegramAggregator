@@ -2,15 +2,11 @@
 namespace TelegramAggregator.WebAPI.Infrastructure;
 
 /// <summary>
-/// Keeps excluded topics out of the queue and identifies other sports for the
-/// stricter publication rule.
+/// Identifies topics that receive a lower score and distinguishes other sports.
 /// </summary>
 public static class NewsEligibility
 {
-    public static bool HasMinimumFootballStoredScore(int? storedScore, int minimumScore) =>
-        storedScore >= minimumScore;
-
-    public static string? GetRejectionReason(string? title, string? shortDescription,
+    public static string? GetLowPriorityReason(string? title, string? shortDescription,
         IEnumerable<string> excludedTopicsKeywords, IEnumerable<string> womenKeywords)
     {
         var text = $"{title} {shortDescription}".ToLowerInvariant();

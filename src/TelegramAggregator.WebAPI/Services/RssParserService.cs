@@ -31,8 +31,6 @@ public class RssParserService : IRssParserService
                 XmlResolver = null
             });
             var feed = ReadFeed(reader, sourceUrl);
-            var cutoff = DateTimeOffset.UtcNow.AddHours(-6);
-
             return feed.Items
                 .Select(entry => new NewsItem
                 {
@@ -49,7 +47,6 @@ public class RssParserService : IRssParserService
                 .Where(item => !string.IsNullOrWhiteSpace(item.Title)
                     && Uri.TryCreate(item.Link, UriKind.Absolute, out var uri)
                     && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
-                    && item.PubDate >= cutoff
                     && item.PubDate <= DateTimeOffset.UtcNow.AddMinutes(5))
                 .OrderBy(item => item.PubDate)
                 .ToList();

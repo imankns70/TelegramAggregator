@@ -12,13 +12,21 @@
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/CaptionMakerExtension.cs" Link="CaptionMakerExtension.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsUrl.cs" Link="NewsUrl.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsRanker.cs" Link="NewsRanker.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/ScoreCalculator.cs" Link="ScoreCalculator.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsQueueOrder.cs" Link="NewsQueueOrder.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/NewsEligibility.cs" Link="NewsEligibility.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/TextSimilarity.cs" Link="TextSimilarity.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Infrastructure/TextCleaner.cs" Link="TextCleaner.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/NewsItem.cs" Link="NewsItem.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/SourceConfig.cs" Link="SourceConfig.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/FootbalSettings/FootbalForiSettings.cs" Link="FootbalForiSettings.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/FootbalSettings/ScoringConfig.cs" Link="ScoringConfig.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/FootbalSettings/Weights.cs" Link="Weights.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/FootbalSettings/ScoredItem.cs" Link="ScoredItem.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Entities/News.cs" Link="News.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Entities/NewsHistory.cs" Link="NewsHistory.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Entities/NewsStatus.cs" Link="NewsStatus.cs" />
+    <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Enums/StatusEnumeration.cs" Link="StatusEnumeration.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Entities/SportSource.cs" Link="SportSource.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Enums/Enumeration.cs" Link="Enumeration.cs" />
     <Compile Include="../../src/TelegramAggregator.WebAPI/Models/Enums/SportSourceEnumeration.cs" Link="SportSourceEnumeration.cs" />

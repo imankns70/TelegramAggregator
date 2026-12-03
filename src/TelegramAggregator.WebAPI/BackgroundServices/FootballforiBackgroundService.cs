@@ -72,7 +72,6 @@ public class FootballforiBackgroundService : BackgroundService
     {
         _logger.LogInformation("شروع حلقه انتشار خبر");
         var iranTz = GetIranTimeZone();
-        DateOnly? lastExpireRun = null;
         DateTimeOffset? nextPublishAt = null;
         while (!ct.IsCancellationRequested)
         {
@@ -90,48 +89,6 @@ public class FootballforiBackgroundService : BackgroundService
                     nowIran,
                     nowIran.Hour
                 );
-
-                if (nowIran.Hour >= 3 &&
-                    lastExpireRun != DateOnly.FromDateTime(nowIran))
-                {
-                    lastExpireRun = DateOnly.FromDateTime(nowIran);
-
-                    _logger.LogDebug(
-                        "Expire job STARTED | IranTime={IranTime}",
-                        nowIran
-                    );
-
-                    try
-                    {
-                        using var scope = _scopeFactory.CreateScope();
-                        var repo = scope.ServiceProvider.GetRequiredService<INewsRepository>();
-
-                        await repo.ChangeNewsInQueueToExpiredState(ct);
-
-                        _logger.LogDebug(
-                            "Expire job FINISHED | IranTime={IranTime}",
-                            nowIran
-                        );
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(
-                            ex,
-                            "Expire job ERROR | IranTime={IranTime}",
-                            nowIran
-                        );
-
-                        lastExpireRun = null; // اجازه retry
-                    }
-                }
-                else
-                {
-                    _logger.LogDebug(
-                        "Expire job skipped | IranTime={IranTime} | Reason=AlreadyRunOrBefore3AM",
-                        nowIran
-                    );
-                }
-
                 await Task.Delay(TimeSpan.FromMinutes(30), ct);
                 continue;
             }

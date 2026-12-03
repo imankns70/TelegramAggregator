@@ -4,27 +4,13 @@ using System.Text.RegularExpressions;
 namespace TelegramAggregator.WebAPI.Infrastructure;
 
 /// <summary>
-/// Ranks a sports event at publication time. The stored News.Score remains the
-/// legacy ingestion score, so old and new rankings can be compared on the same candidates.
+/// Analyzes content signals used as soft penalties in the stored score.
 /// </summary>
 public static class NewsRanker
 {
     public sealed record Result(int Total, int Impact, int Novelty, int Reach,
-        int Timeliness, int Detail, string EventType, bool Unconfirmed);
-
-    public static bool IsPublishable(Result rank, int minimumScore) =>
-        rank.Total >= minimumScore && rank.Impact >= 23;
-
-    public static bool IsFootballFallback(Result rank, int minimumScore) =>
-        rank.Total >= minimumScore && rank.Novelty >= 16
-        && rank.Detail >= 10 && !rank.Unconfirmed;
-
-    public static (News News, Result Rank) PickHighestStoredScore(
-        IEnumerable<(News News, Result Rank)> candidates) =>
-        candidates.OrderByDescending(item => item.News.Score)
-            .ThenByDescending(item => item.Rank.Total)
-            .ThenByDescending(item => item.News.PubDate)
-            .FirstOrDefault();
+        int Timeliness, int Detail, string EventType, bool Unconfirmed,
+        bool NearDuplicate, bool LowValue);
 
     public static Result Score(News news, IReadOnlyList<News> recentlySent, DateTimeOffset now)
     {
@@ -51,6 +37,7 @@ public static class NewsRanker
             : !string.IsNullOrWhiteSpace(news.ShortDescription) ? 10 : 4;
 
         var novelty = 20;
+        var nearDuplicate = false;
         var comparisonTitle = title.Length > 160 ? title[..160] : title;
         foreach (var previous in recentlySent)
         {
@@ -62,9 +49,15 @@ public static class NewsRanker
             var newlyConfirmed = confirmed && HasAny(oldText, "شایعه", "احتمال", "گمانه", "در آستانه")
                 && !HasAny(oldText, "رسمی", "قرارداد امضا", "پیوست");
             if (similarity >= 0.85)
+            {
                 novelty = Math.Min(novelty, newlyConfirmed ? 16 : 0);
+                nearDuplicate |= !newlyConfirmed;
+            }
             else if (similarity >= 0.70)
+            {
                 novelty = Math.Min(novelty, newlyConfirmed ? 18 : 8);
+                nearDuplicate |= !newlyConfirmed;
+            }
         }
 
         var total = impact + novelty + reach + timeliness + details;
@@ -74,18 +67,24 @@ public static class NewsRanker
             total = Math.Min(total, 55);
         if (unconfirmed && !confirmed)
             total = Math.Min(total, 45);
-        if ((eventType == "Injury" || eventType == "Transfer") && title.Contains('؟'))
+        var speculativeHeadline = (eventType == "Injury" || eventType == "Transfer"
+            || eventType == "MajorChampionship") && title.Contains('؟');
+        var blockedTransfer = eventType == "Transfer"
+            && HasAny(title, "مانع", "مخالف", "در خطر", "منتفی");
+        var personalLife = HasAny(title, "مسلمان شد", "مسلمان شدن", "ازدواج کرد", "زندگی شخصی", "همسرش", "پسرش");
+        var outsideSports = HasAny(text, "وزارت امور خارجه", "وزیر خزانه داری", "وزیر خزانه‌داری",
+            "پروجکت ورشو", "دارت جهان");
+        if (speculativeHeadline)
             total = Math.Min(total, 45);
-        if (eventType == "Transfer" && HasAny(title, "مانع", "مخالف", "در خطر", "منتفی"))
+        if (blockedTransfer)
             total = Math.Min(total, 45);
-        if (eventType == "MajorChampionship" && title.Contains('؟'))
-            total = Math.Min(total, 45);
-        if (HasAny(title, "مسلمان شد", "مسلمان شدن", "ازدواج کرد", "زندگی شخصی", "همسرش", "پسرش"))
+        if (personalLife)
             total = Math.Min(total, 35);
-        if (HasAny(text, "وزارت امور خارجه", "وزیر خزانه داری", "وزیر خزانه‌داری",
-                "پروجکت ورشو", "دارت جهان"))
+        if (outsideSports)
             total = Math.Min(total, 5);
-        return new Result(total, impact, novelty, reach, timeliness, details, eventType, unconfirmed && !confirmed);
+        return new Result(total, impact, novelty, reach, timeliness, details, eventType,
+            unconfirmed && !confirmed, nearDuplicate,
+            speculativeHeadline || blockedTransfer || personalLife || outsideSports);
     }
 
     private static (string EventType, int Impact) Classify(string title, bool confirmed, bool unconfirmed)

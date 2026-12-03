@@ -76,9 +76,7 @@ namespace TelegramAggregator.WebAPI.Services
                     foreach (var newsItem in results)
                     {
                         if (newsItem != null &&
-                            !string.IsNullOrWhiteSpace(newsItem.Title) &&
-                            !string.IsNullOrWhiteSpace(newsItem.ShortDescription) &&
-                            !string.IsNullOrWhiteSpace(newsItem.FullDescription))
+                            !string.IsNullOrWhiteSpace(newsItem.Title))
                         {
                             newsList.Add(newsItem);
                         }
@@ -155,20 +153,14 @@ namespace TelegramAggregator.WebAPI.Services
                     }
                 }
 
-                if (item.PubDate < DateTimeOffset.UtcNow.AddHours(-6))
-                {
-                    return null;
-                }
-
                 var titleNode = await page.QuerySelectorAsync("h1");
                 string title = titleNode != null
                     ? (await titleNode.TextContentAsync())?.Trim() ?? ""
                     : "";
 
-                if (string.IsNullOrWhiteSpace(title) || title.Length < 10) return null;
+                if (string.IsNullOrWhiteSpace(title)) return null;
 
                 item.Title = CleanDescription(HttpUtility.HtmlDecode(title));
-                if (item.Title.Contains("لایو") || item.Title.Contains("زنده") || item.Title.Contains("فانتزی")) return null;
 
                 var subtitleNode = await page.QuerySelectorAsync("div[class*='style_subTitle__iNvlW']");
                 if (subtitleNode != null)

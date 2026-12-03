@@ -59,6 +59,7 @@ builder.Services.AddHttpClient<IHttpHelperService, HttpHelperService>(client =>
 });
 builder.Services.AddScoped<IFootballForiDashboardService, FootballForiDashboardService>();
 builder.Services.AddScoped<IRssParserService, RssParserService>();
+builder.Services.AddScoped<TarafdariFeedService>();
 builder.Services.AddScoped<IImageExtractorService, ImageExtractorService>();
 builder.Services.AddScoped<IFullDecriptionExtractorService, FullDecriptionExtractorService>();
 builder.Services.AddScoped<IFootball360ScraperService, Football360ScraperService>();

@@ -15,6 +15,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 {
     private const int MessageLimit = 4096;
     private const string RightToLeft = "\u200F";
+    private const string LiveMatchSeparator = "━━━━━━━━━━━━";
 
     public string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
@@ -72,6 +73,10 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         if (eventsOnly.Length <= messageLimit)
             return eventsOnly;
 
+        var keyEvents = Render(matches.Count, withEvents: true, keyEventsOnly: true);
+        if (keyEvents.Length <= messageLimit)
+            return keyEvents;
+
         var compact = Render(matches.Count, withEvents: false);
         if (compact.Length <= messageLimit)
             return compact;
@@ -93,7 +98,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
         return Render(minimum, withEvents: false, withHighlights: false);
 
-        string Render(int limit, bool withEvents, bool withStatistics = false, bool withHighlights = true)
+        string Render(int limit, bool withEvents, bool withStatistics = false, bool withHighlights = true,
+            bool keyEventsOnly = false)
         {
             var text = new StringBuilder(heading);
             var remaining = limit;
@@ -111,19 +117,25 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
                 var name = HtmlEncode(PersianTeamNames.Translate(section.Key.CompetitionName));
                 text.AppendLine($"\n{section.Key.Icon} <b>{name}</b>");
+                var firstMatch = true;
                 foreach (var row in section.Take(remaining))
                 {
-                    var matchLine = FormatMatchLine(row.Match);
-                    var highlighted = section.Key.IsLive && withHighlights && row.Match.RecentEvents.Count > 0;
-                    var marker = section.Key.IsLive ? "🟢 " : "";
-                    text.AppendLine(highlighted ? $"{marker}✨ {matchLine}" : marker + matchLine);
-                    if (highlighted)
-                        AppendHighlights(text, row.Match);
-                    if (section.Key.IsLive && withEvents)
-                        AppendEvents(text, row.Match);
-                    if (section.Key.IsLive && withStatistics
-                        && row.Match.Statistics is { } statistics)
-                        AppendStatistics(text, statistics);
+                    if (section.Key.IsLive)
+                    {
+                        if (!firstMatch)
+                        {
+                            text.AppendLine();
+                            text.AppendLine(LiveMatchSeparator);
+                            text.AppendLine();
+                        }
+                        text.AppendLine(FormatLiveMatch(row.Match, withEvents, withStatistics, withHighlights, keyEventsOnly));
+                    }
+                    else
+                    {
+                        text.AppendLine(FormatMatchLine(row.Match));
+                    }
+
+                    firstMatch = false;
                     remaining--;
                 }
             }
@@ -133,6 +145,27 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
             return text.ToString().TrimEnd();
         }
+    }
+
+    private static string FormatLiveMatch(MatchDto match, bool withEvents, bool withStatistics,
+        bool withHighlights, bool keyEventsOnly)
+    {
+        var home = TeamName(match.HomeTeam, match.HomeTeamFa, "میزبان");
+        var away = TeamName(match.AwayTeam, match.AwayTeamFa, "مهمان");
+        var highlighted = withHighlights && match.RecentEvents.Count > 0;
+        var marker = highlighted ? "✨ " : "";
+        var text = new StringBuilder($"<blockquote>{RightToLeft}{marker}<b>{home} {FormatScore(match)} {away}</b>");
+        text.AppendLine();
+        text.AppendLine($"{RightToLeft}🔴 {FormatTimePart(match)}");
+
+        if (highlighted)
+            AppendHighlights(text, match);
+        if (withEvents)
+            AppendEvents(text, match, home, keyEventsOnly);
+        if (withStatistics && match.Statistics is { } statistics)
+            AppendStatistics(text, statistics, home, away);
+
+        return text.ToString().TrimEnd() + "</blockquote>";
     }
 
     internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds, bool isLive = false)
@@ -190,28 +223,44 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         text.AppendLine($"{RightToLeft}{icon} {label}{player}{minute}");
     }
 
-    private static void AppendEvents(StringBuilder text, MatchDto match)
+    private static void AppendEvents(StringBuilder text, MatchDto match, string home, bool keyEventsOnly)
     {
-        foreach (var group in match.Events.Where(e => e.Type is "goal" or "redcard")
-            .GroupBy(e => (e.Type, Team: EventTeam(e.Team, match))))
+        var teams = match.Events
+            .Select(e => (Event: e, Marker: EventMarker(e.Type, keyEventsOnly)))
+            .Where(item => item.Marker.Length > 0)
+            .GroupBy(item => EventTeam(item.Event.Team, match))
+            .OrderByDescending(team => string.Equals(team.Key, home, StringComparison.Ordinal));
+        foreach (var team in teams)
         {
-            var icon = group.Key.Type == "goal" ? "⚽" : "🟥";
-            var label = group.Key.Type == "goal" ? "گل" : "اخراج";
-            var minutes = string.Join("، ", group.OrderBy(e => e.Minute).Select(e => ToPersianNumerals(e.DisplayMinute)));
-            text.AppendLine($"{RightToLeft}{icon} {label} {group.Key.Team} · {minutes}′");
+            var events = team.GroupBy(item => item.Marker).Select(group =>
+                $"{group.Key} {string.Join("، ", group.OrderBy(item => item.Event.Minute)
+                    .Select(item => ToPersianNumerals(item.Event.DisplayMinute) + "′"))}");
+            text.AppendLine($"{RightToLeft}<b>{team.Key}</b> · {string.Join(" · ", events)}");
         }
-
-        foreach (var e in match.Events.Where(e => e.Type is "yellowcard" or "substitution" or "var" or
-            "missedpenalty" or "shootoutgoal" or "injury").OrderBy(e => e.Minute))
-            AppendEvent(text, match, e);
     }
 
-    private static void AppendStatistics(StringBuilder text, MatchStatistics statistics)
+    private static string EventMarker(string type, bool keyEventsOnly) => type switch
+    {
+        "goal" => "⚽",
+        "redcard" => "🟥",
+        _ when keyEventsOnly => "",
+        "yellowcard" => "🟨",
+        "substitution" => "🔄",
+        "var" => "📺",
+        "missedpenalty" => "❌ پنالتی از دست رفت",
+        "shootoutgoal" => "⚽ پنالتی گل شد",
+        "injury" => "🩹",
+        _ => ""
+    };
+
+    private static void AppendStatistics(StringBuilder text, MatchStatistics statistics, string home, string away)
     {
         var parts = new List<string>();
         Add("مالکیت توپ", statistics.Possession, "٪");
         Add("شوت", statistics.TotalShots);
-        Add("شوت در چارچوب", statistics.ShotsOnTarget);
+        if (statistics.ShotsOnTarget is { } shots)
+            parts.Add($"شوت در چارچوب · {home} {ToPersianNumerals(shots.Home.ToString())}، " +
+                $"{away} {ToPersianNumerals(shots.Away.ToString())}");
         Add("کرنر", statistics.Corners);
         if (parts.Count > 0)
             text.AppendLine($"{RightToLeft}📊 {string.Join(" · ", parts)}");

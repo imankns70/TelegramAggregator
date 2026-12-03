@@ -37,6 +37,7 @@ namespace TelegramAggregator.WebAPI.Services.Dashboard
         }
         public async Task<FootbalForiDashboardDto> GetDataAsync(CancellationToken ct)
         {
+            var now = DateTimeOffset.UtcNow;
             var iranStartOfDay = GetTodayStartUtcOffset(hour: 8);
 
             var iranTimeZone = GetIranTimeZone();
@@ -60,14 +61,18 @@ namespace TelegramAggregator.WebAPI.Services.Dashboard
                       .ToDictionary(
                           g => g.Key,
                           g => g
-                              .OrderByDescending(x => x.Score)
+                              .OrderByDescending(x => x.CanPublishAt(now))
+                              .ThenByDescending(x => x.Score ?? 0)
+                              .ThenByDescending(x => x.PubDate)
                               .Select((item, index) => new QueueFootbalForiDashboardDto
                               {
                                   Score = item.Score,
                                   Position = index + 1,
                                   Title = item.Title?.Truncate(90),
                                   Link = item.Link,
-                                  PubDate = TimeZoneInfo.ConvertTime(item.InsertDate, iranTimeZone).ToString("HH:mm"),
+                                  PubDate = TimeZoneInfo.ConvertTime(item.PubDate, iranTimeZone).ToString("MM/dd HH:mm"),
+                                  InsertTime = TimeZoneInfo.ConvertTime(item.InsertDate, iranTimeZone).ToString("MM/dd HH:mm"),
+                                  IsWithinPublicationWindow = item.CanPublishAt(now),
                                   Source = item.SportSource.Title
                               })
                               .ToList()

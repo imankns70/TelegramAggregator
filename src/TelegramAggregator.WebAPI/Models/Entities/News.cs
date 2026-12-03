@@ -2,7 +2,7 @@
 {
     public class News
     {
-        private static readonly TimeSpan PublicationWindow = TimeSpan.FromHours(1);
+        private static readonly TimeSpan PublicationWindow = TimeSpan.FromHours(3);
 
         public long Id { get; set; } 
         public int? Score { get; set; }
@@ -21,7 +21,7 @@
         public NewsStatus NewsStatus { get; set; }
         public ICollection<NewsHistory> Histories { get; set; } = new List<NewsHistory>();
 
-        internal static DateTimeOffset GetPublicationCutoff(DateTimeOffset now)
+        public static DateTimeOffset GetPublicationCutoff(DateTimeOffset now)
         {
             return now - PublicationWindow;
         }
@@ -29,7 +29,7 @@
         internal bool CanPublishAt(DateTimeOffset now)
         {
             var cutoff = GetPublicationCutoff(now);
-            return PubDate >= cutoff && InsertDate >= cutoff;
+            return PubDate >= cutoff && PubDate <= now;
         }
     }
 }

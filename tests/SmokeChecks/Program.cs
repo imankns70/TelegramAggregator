@@ -4,7 +4,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging.Abstractions;
 using TelegramAggregator.WebAPI.Infrastructure;
+using TelegramAggregator.WebAPI.Models;
 using TelegramAggregator.WebAPI.Models.Entities;
+using TelegramAggregator.WebAPI.Models.FootbalSettings;
 using TelegramAggregator.WebAPI.Models.LiveBoard;
 using TelegramAggregator.WebAPI.Services;
 using TelegramAggregator.WebAPI.Services.LiveBoard;
@@ -21,123 +23,92 @@ public class Program
         Check(NewsUrl.GetSourceId("https://www.tasnimnews.ir/fa/news/123") == 6, "Tasnim identity");
         Check(NewsUrl.GetSourceId("https://www.mehrnews.com/news/123") == 7, "Mehr identity");
 
-        var rankingTime = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
-        var decisiveResult = new News { Id = 1, Title = "صعود تیم کم‌نام‌ونشان به فینال", ShortDescription =
-            "این تیم با پیروزی در بازی برگشت به فینال مسابقات رسید و حریف بعدی آن مشخص شد.", PubDate = rankingTime.AddMinutes(-10) };
-        var repeatedRumor = new News { Id = 2, Title = "شایعه انتقال ستاره بزرگ", ShortDescription =
-            "احتمال انتقال این بازیکن مطرح شده اما هیچ باشگاهی آن را تأیید نکرده است.", PubDate = rankingTime.AddMinutes(-5) };
-        Check(NewsRanker.Score(decisiveResult, [], rankingTime).Total >
-            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
-            "Decisive result outranks an unconfirmed transfer rumor");
-        var officialTransfer = new News { Id = 3, Title = "انتقال رسمی ستاره بزرگ", ShortDescription =
-            "باشگاه اعلام کرد قرارداد بازیکن امضا شده و او از مسابقه بعدی به تیم اضافه خواهد شد.", PubDate = rankingTime.AddMinutes(-5) };
-        Check(NewsRanker.Score(officialTransfer, [], rankingTime).Total >
-            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
-            "Official confirmation outranks a transfer rumor");
-        Check(NewsRanker.IsPublishable(NewsRanker.Score(officialTransfer, [], rankingTime), 80),
-            "An official transfer clears the publication floor");
-        officialTransfer.Score = 63;
-        Check(!NewsEligibility.HasMinimumFootballStoredScore(officialTransfer.Score, 80)
-            && NewsRanker.IsPublishable(NewsRanker.Score(officialTransfer, [], rankingTime), 80),
-            "A strong rank cannot publish football with dashboard score 63");
-        officialTransfer.Score = 80;
-        Check(NewsEligibility.HasMinimumFootballStoredScore(officialTransfer.Score, 80),
-            "Football with dashboard score exactly 80 clears the stored-score floor");
-        Check(!NewsEligibility.HasMinimumFootballStoredScore(null, 80),
-            "Football without a stored score cannot bypass the floor");
-        Check(!NewsRanker.IsPublishable(NewsRanker.Score(repeatedRumor, [], rankingTime), 80),
-            "A rumor cannot fill an otherwise empty publication slot");
-        var routineFootball = new News { Id = 12, Title = "برنامه جدید باشگاه پرسپولیس برای فصل آینده",
-            ShortDescription = "باشگاه جزئیات برنامه تمرینی و فهرست نفرات را اعلام کرد.",
-            PubDate = rankingTime.AddMinutes(-2) };
-        var routineRank = NewsRanker.Score(routineFootball, [], rankingTime);
-        Check(routineRank.Total >= 65 && routineRank.Impact < 23
-            && NewsRanker.IsFootballFallback(routineRank, 58),
-            "Fresh, original football news can fill a quiet publication slot");
-        routineFootball.PubDate = rankingTime.AddMinutes(-50);
-        Check(NewsRanker.IsFootballFallback(NewsRanker.Score(routineFootball, [], rankingTime), 58),
-            "Original football news remains eligible throughout the one-hour publication window");
-        routineFootball.Score = 200;
-        var highestStoredScore = NewsRanker.PickHighestStoredScore(new[]
+        var rankingTime = DateTimeOffset.UtcNow;
+        var scoring = new FootbalForiSettings
         {
-            (News: routineFootball, Rank: NewsRanker.Score(routineFootball, [], rankingTime)),
-            (News: officialTransfer, Rank: NewsRanker.Score(officialTransfer, [], rankingTime))
-        });
-        Check(highestStoredScore.News.Id == routineFootball.Id
-            && highestStoredScore.Rank.Total < NewsRanker.Score(officialTransfer, [], rankingTime).Total,
-            "Highest dashboard score wins even when its rank score is lower");
-        routineFootball.Score = officialTransfer.Score;
-        Check(NewsRanker.PickHighestStoredScore(new[]
+            OtherSportsKeywords = ["والیبال"],
+            WomenKeywords = ["بانوان"],
+            ExcludedTopicsKeywords = ["کمیته المپیک"],
+            VideoKeywords = ["ویدیو"],
+            Teams = new Dictionary<string, List<ScoredItem>>
+            {
+                ["clubs"] = [new ScoredItem { Name = "پرسپولیس", Score = 70 }]
+            }
+        };
+        var football = new NewsItem
         {
-            (News: routineFootball, Rank: NewsRanker.Score(routineFootball, [], rankingTime)),
-            (News: officialTransfer, Rank: NewsRanker.Score(officialTransfer, [], rankingTime))
-        }).News.Id == officialTransfer.Id,
-            "Rank score breaks a tie in dashboard score");
-        Check(!NewsRanker.IsFootballFallback(NewsRanker.Score(repeatedRumor, [], rankingTime), 58),
-            "A rumor cannot use the football fallback");
-        var punditRumor = new News { Id = 5, Title = "احتمال انتقال بازیکن مشهور", ShortDescription =
-            "یک خبرنگار اعلام کرد احتمال دارد این انتقال انجام شود اما باشگاه هنوز واکنشی نداشته است.", PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsRanker.Score(punditRumor, [], rankingTime).Total <= 45,
-            "A reporter saying 'announced' is not official confirmation");
-        var previouslySent = new News { Id = 4, Title = decisiveResult.Title, PubDate = rankingTime.AddMinutes(-20) };
-        Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Novelty == 0,
-            "A repeated event loses its novelty score");
-        Check(!NewsRanker.IsPublishable(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime), 80),
-            "A repeated event cannot fill an otherwise empty publication slot");
-        Check(!NewsRanker.IsFootballFallback(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime), 58),
-            "A repeated event cannot use the football fallback");
-        Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Total <
-            NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
-            "An already published event cannot dominate the next slot");
-        Check(NewsRanker.Score(officialTransfer, [repeatedRumor], rankingTime).Novelty > 0,
-            "An official update keeps novelty after a rumor");
-        var unrelated = new News { Id = 6, Title = "جلسه داوران لیگ برای مسابقات هفته آینده برگزار شد",
-            PubDate = rankingTime.AddMinutes(-20) };
-        Check(NewsRanker.Score(decisiveResult, [unrelated], rankingTime).Novelty == 20,
-            "Different length alone does not make unrelated headlines duplicates");
-        var otherSport = new News { Id = 7, Title = "پیروزی تیم والیبال در لیگ قهرمانان",
-            ShortDescription = "تیم والیبال پس از یک مسابقه حساس برنده شد.", PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsEligibility.IsOtherSport(otherSport.Title, otherSport.ShortDescription, ["والیبال"]),
-            "Volleyball is identified as another sport");
-        Check(NewsEligibility.IsOtherSport("تیم والیبال بانوان ایران قهرمان جهان شد", "", ["والیبال"]),
-            "Women's volleyball can use the other sport rules");
-        Check(!NewsEligibility.IsMajorOtherSportEvent(otherSport.Title),
-            "An ordinary volleyball win is not an exceptional event");
-        Check(!NewsEligibility.IsMajorOtherSportEvent("قهرمان جهان درباره آینده والیبال صحبت کرد"),
-            "A former champion's comment is not a new title");
-        Check(!NewsEligibility.IsMajorOtherSportEvent("تیم هندبال به فینال مسابقات استانی صعود کرد"),
-            "A local final does not clear the exceptional event gate");
-        var worldChampion = new News { Id = 10, Title = "تیم والیبال ایران قهرمان جهان شد",
-            ShortDescription = "تیم ملی والیبال ایران در دیدار نهایی پیروز شد و برای نخستین بار عنوان قهرمانی جهان را به دست آورد.",
-            PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsEligibility.IsMajorOtherSportEvent(worldChampion.Title)
-            && NewsRanker.IsPublishable(NewsRanker.Score(worldChampion, [], rankingTime), 90),
-            "A confirmed world title clears the stricter other sports threshold");
-        var rumoredChampion = new News { Id = 11, Title = "احتمال قهرمانی جهان برای تیم والیبال ایران",
-            ShortDescription = "این تیم هنوز در مسابقات حضور دارد و نتیجه نهایی مشخص نیست.",
-            PubDate = rankingTime.AddMinutes(-2) };
-        Check(!NewsRanker.IsPublishable(NewsRanker.Score(rumoredChampion, [], rankingTime), 90),
-            "A speculative title cannot clear the other sports threshold");
-        var mereQuote = new News { Id = 8, Title = "سرمربی گفت با یک پیروزی به صدر نمی‌رسیم",
-            ShortDescription = "او در نشست خبری درباره شرایط تیم صحبت کرد.", PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsRanker.Score(mereQuote, [], rankingTime).EventType != "MatchOrCompetition",
-            "A quoted victory is not a match result");
-        var uncertainInjury = new News { Id = 9, Title = "ستاره تیم ادامه فصل را از دست داد؟",
-            ShortDescription = "گزارش اولیه درباره وضعیت او منتشر شده است.", PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsRanker.Score(uncertainInjury, [], rankingTime).Total <= 45,
-            "An injury framed as a question is not ranked as confirmed");
-        const string paralympicTitle = "دورخیز مرد شماره ۲ ورزش برای صندلی ریاست کمیته پارالمپیک";
-        const string paralympicSummary = "کاندیداتوری نفر دوم ورزش ایران برای ریاست کمیته پارالمپیک اعلام شد.";
-        var blockedSports = new[] { "پارالمپیک", "پاراالمپیک", "کمیته المپیک", "کمیته ملی المپیک" };
-        Check(NewsEligibility.GetRejectionReason(paralympicTitle, paralympicSummary, blockedSports, []) is not null,
-            "Paralympic committee politics is rejected before ranking");
-        Check(NewsEligibility.GetRejectionReason("انتخابات کمیته ملی المپیک", "نامزدها ثبت نام کردند", blockedSports, []) is not null,
-            "Olympic committee politics is rejected before ranking");
-        Check(NewsEligibility.GetRejectionReason("صعود تیم فوتبال به المپیک", "بازی حساس فوتبال مردان", blockedSports, []) is null,
-            "Men's Olympic football remains eligible");
-        Check(!NewsEligibility.IsOtherSport("صعود تیم فوتبال به المپیک", "بازی حساس فوتبال مردان", ["المپیک"]),
-            "An explicit football headline retains football priority");
-
+            Title = "خبر تازه پرسپولیس",
+            ShortDescription = "جزئیات تازه باشگاه منتشر شد",
+            PubDate = rankingTime
+        };
+        var footballScore = ScoreCalculator.Calculate(football, scoring);
+        Check(footballScore > 0, "Every valid article receives a score");
+        Check(ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "شایعه انتقال پرسپولیس",
+            ShortDescription = football.ShortDescription,
+            PubDate = rankingTime
+        }, scoring) < footballScore, "An unconfirmed story stays queued with a lower score");
+        Check(ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "ویدیو خبر تازه پرسپولیس",
+            PubDate = rankingTime
+        }, scoring) < footballScore, "Video headlines receive a soft penalty");
+        Check(ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "خبر تازه پرسپولیس بانوان",
+            PubDate = rankingTime
+        }, scoring) < footballScore, "Previously excluded topics receive a soft penalty");
+        Check(ScoreCalculator.Calculate(football, scoring, nearDuplicate: true) < footballScore,
+            "Near duplicates receive a soft penalty");
+        Check(ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "دیدار والیبال امروز برگزار شد",
+            PubDate = rankingTime
+        }, scoring) < footballScore, "Routine other sports have lower priority than football");
+        var majorOtherSportScore = ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "تیم والیبال ایران قهرمان جهان شد",
+            PubDate = rankingTime
+        }, scoring);
+        var routineFootballScore = ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "نتیجه مسابقه فوتبال اعلام شد",
+            PubDate = rankingTime
+        }, scoring);
+        Check(majorOtherSportScore > routineFootballScore,
+            "A major other-sport achievement can outrank routine football");
+        scoring.Teams["clubs"][0].Score = 250;
+        Check(ScoreCalculator.Calculate(football, scoring, nearDuplicate: true) <
+            ScoreCalculator.Calculate(football, scoring),
+            "The score cap cannot hide a duplicate penalty");
+        Check(ScoreCalculator.Calculate(new NewsItem
+        {
+            Title = "خبر قدیمی والیبال",
+            PubDate = rankingTime.AddDays(-2)
+        }, scoring) > 0, "Old low-priority news still receives a score");
+        var queue = new[]
+        {
+            new News { Id = 1, Score = 40, PubDate = rankingTime, NewsStatusId = StatusEnumeration.InQueue.Id },
+            new News { Id = 2, Score = 50, PubDate = rankingTime.AddMinutes(-30), NewsStatusId = StatusEnumeration.InQueue.Id },
+            new News { Id = 3, Score = 1, PubDate = rankingTime, NewsStatusId = StatusEnumeration.InQueue.Id },
+            new News { Id = 4, Score = 200, PubDate = rankingTime, NewsStatusId = StatusEnumeration.Sent.Id },
+            new News { Id = 5, Score = null, PubDate = rankingTime, NewsStatusId = StatusEnumeration.InQueue.Id },
+            new News { Id = 6, Score = 200, PubDate = rankingTime.AddHours(-3).AddSeconds(-1),
+                NewsStatusId = StatusEnumeration.InQueue.Id }
+        }.AsQueryable();
+        Check(NewsQueueOrder.ByPriority(queue, rankingTime).First().Id == 2,
+            "The highest fresh queued score wins even when it is only 50");
+        Check(!NewsQueueOrder.ByPriority(queue, rankingTime).Any(n => n.Id == 6),
+            "An article over three hours old is excluded even with score 200");
+        Check(NewsQueueOrder.ByPriority(queue.Where(n => n.Id != 2 && n.Id != 1), rankingTime).First().Id == 3,
+            "A score of one outranks an unscored legacy item");
+        Check(NewsQueueOrder.ByPriority(queue.Where(n => n.Id == 3), rankingTime).First().Id == 3,
+            "A score of one remains selectable when the queue has nothing higher");
+        Check(NewsEligibility.IsOtherSport("تیم والیبال بانوان ایران قهرمان جهان شد", "",
+            scoring.OtherSportsKeywords), "Women's volleyball is recognized as another sport");
+        Check(!NewsEligibility.IsOtherSport("صعود تیم فوتبال به المپیک", "",
+            ["المپیک"]), "Explicit football retains football priority");
         const string feedUrl = "https://www.varzesh3.ir/rss/all";
         var publishedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds());
         var rss = $"""
@@ -218,17 +189,15 @@ public class Program
         var sendTime = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
         var queuedNews = new News
         {
-            PubDate = sendTime.AddHours(-1),
+            PubDate = sendTime.AddHours(-3),
             InsertDate = sendTime.AddMinutes(-5),
             Score = 500
         };
-        Check(queuedNews.CanPublishAt(sendTime), "A news item exactly one hour old is still eligible");
-        Check(!queuedNews.CanPublishAt(sendTime.AddSeconds(1)), "High score cannot override an old publication date");
-        queuedNews.InsertDate = sendTime.AddHours(-1).AddSeconds(-1);
+        Check(queuedNews.CanPublishAt(sendTime), "A news item exactly three hours old can be sent");
+        Check(!queuedNews.CanPublishAt(sendTime.AddSeconds(1)), "A news item three hours and one second old cannot be sent");
+        queuedNews.InsertDate = sendTime.AddDays(-1);
         queuedNews.PubDate = sendTime.AddMinutes(-58);
-        Check(!queuedNews.CanPublishAt(sendTime), "High score cannot override an old receipt date");
-        queuedNews.InsertDate = sendTime.AddMinutes(-57);
-        Check(queuedNews.CanPublishAt(sendTime), "Both timestamps within one hour allow publishing");
+        Check(queuedNews.CanPublishAt(sendTime), "Only publication time determines the three-hour limit");
 
         var article = new News
         {
@@ -319,11 +288,30 @@ public class Program
         };
         var liveText = formatter.Format(new List<MatchDto> { liveMatch }, DateTimeOffset.Parse("2026-11-26T18:42:00Z").ToOffset(TimeSpan.FromHours(3)));
         Check(liveText.Contains("دقیقهٔ ۷۲"), "Live match shows minute");
-        Check(liveText.Contains("پرسپولیس <b>۲–۱</b> سپاهان"), "Live match shows bold score");
-        Check(liveText.Contains("⚽ گل پرسپولیس"), "Goal event uses a Persian label and ball emoji");
-        Check(liveText.Contains("🟥 اخراج سپاهان"), "Red card event uses a Persian label and red square emoji");
+        Check(liveText.Contains("<b>پرسپولیس ۲–۱ سپاهان</b>") && liveText.Contains("🔴 دقیقهٔ ۷۲"),
+            "Live match starts with a bold matchup and a separate status line");
+        Check(liveText.Contains("<b>پرسپولیس</b> · ⚽ ۱۸′"), "Goal events follow the bold team label");
+        Check(liveText.Contains("<b>سپاهان</b> · ⚽ ۴۳′ · 🟥 ۶۸′"), "Goals and red cards share the same team row");
         Check(liveText.Contains("۱۸"), "Goal minute displayed");
         Check(liveText.Contains("۶۸"), "Red card minute displayed");
+        var secondLiveMatch = new MatchDto
+        {
+            CompetitionName = liveMatch.CompetitionName,
+            HomeTeam = "استقلال",
+            AwayTeam = "تراکتور",
+            StartUtc = liveMatch.StartUtc.AddMinutes(10),
+            Status = MatchStatus.Live,
+            Minute = 58,
+            HomeScore = 0,
+            AwayScore = 1,
+            Events = [new MatchEvent { Type = "goal", Team = "تراکتور", Minute = 37 }]
+        };
+        var separated = formatter.Format([secondLiveMatch, liveMatch], null);
+        var cards = separated.ReplaceLineEndings("\n").Split("</blockquote>\n\n━━━━━━━━━━━━\n\n<blockquote>");
+        Check(cards.Length == 2 && cards[0].Contains("<blockquote>") && cards[0].Contains("<b>سپاهان</b> · ⚽ ۴۳′ · 🟥 ۶۸′")
+            && !cards[0].Contains("تراکتور") && cards[1].Contains("<b>استقلال ۰–۱ تراکتور</b>")
+            && cards[1].Contains("<b>تراکتور</b> · ⚽ ۳۷′") && cards[1].EndsWith("</blockquote>")
+            && !cards[1].Contains("سپاهان"), "A separator keeps two live matches and their events in separate quotes");
         var fallbackMatch = new MatchDto
         {
             StartUtc = liveMatch.StartUtc,
@@ -383,12 +371,14 @@ public class Program
         };
         LiveBoardUpdates.UpdateHighlights(laterMatch, changedMatch, checkedAt.AddMinutes(2));
         Check(laterMatch.RecentEvents.Count == 0, "Fresh marker expires after two minutes");
-        Check(liveText.Contains("📊 مالکیت توپ ۵۸٪–۴۲٪ · شوت ۹–۵ · شوت در چارچوب ۴–۲ · کرنر ۳–۰"),
+        Check(liveText.Contains("📊 مالکیت توپ ۵۸٪–۴۲٪ · شوت ۹–۵ · شوت در چارچوب · پرسپولیس ۴، سپاهان ۲ · کرنر ۳–۰"),
             "Live statistics use Persian labels and preserve real zero values");
         var denseBoard = Enumerable.Range(1, 40).Select(count =>
             formatter.Format(Enumerable.Repeat(liveMatch, count).ToList(), null))
             .First(text => !text.Contains("📊") && !text.Contains("بازی دیگر در این پیام جا نشد"));
-        Check(denseBoard.Contains("⚽ گل پرسپولیس"), "Long boards drop statistics before match events");
+        Check(denseBoard.Contains("<b>پرسپولیس</b> · ⚽ ۱۸′"), "Long boards drop statistics before match events");
+        Check(denseBoard.Contains("━━━━━━━━━━━━") && denseBoard.Contains("</blockquote>"),
+            "The compact live board retains match quotes and separators");
 
         var halftimeMatch = new MatchDto
         {
@@ -481,8 +471,8 @@ public class Program
             Events = [new MatchEvent { Type = "goal", Team = "Jeonbuk Hyundai Motors FC", Minute = 49 }]
         };
         var asianText = formatter.Format([asianMatch], null);
-        Check(asianText.Contains("جونبوک هیوندای موتورز <b>۱–۰</b> گامبا اوساکا")
-            && asianText.Contains("گل جونبوک هیوندای موتورز") && !asianText.Contains("Jeonbuk"),
+        Check(asianText.Contains("<b>جونبوک هیوندای موتورز ۱–۰ گامبا اوساکا</b>")
+            && asianText.Contains("<b>جونبوک هیوندای موتورز</b> · ⚽ ۴۹′") && !asianText.Contains("Jeonbuk"),
             "Asian team names are Persian in the score and event lines");
         var namesFromOtherCompetitions = new Dictionary<string, string>
         {
@@ -496,8 +486,9 @@ public class Program
         asianMatch.HomeTeamFa = "جونبوک Hyundai";
         asianMatch.AwayTeam = "Łódź ＦＣ";
         asianMatch.Events[0].Team = "Łódź FC";
-        var normalized = WebUtility.HtmlDecode(formatter.Format([asianMatch], null).Replace("<b>", "").Replace("</b>", ""));
-        Check(normalized.Contains("جونبوک هیوندای موتورز") && normalized.Contains("گل لودز اف‌سی")
+        var normalized = WebUtility.HtmlDecode(formatter.Format([asianMatch], null)
+            .Replace("<b>", "").Replace("</b>", "").Replace("<blockquote>", "").Replace("</blockquote>", ""));
+        Check(normalized.Contains("جونبوک هیوندای موتورز") && normalized.Contains("لودز اف‌سی · ⚽ ۴۹′")
             && !System.Text.RegularExpressions.Regex.IsMatch(normalized, "[A-Za-zŁóźＦＣ]"),
             "Mixed cached names and unknown team names are Persian in the entire rendered board");
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
@@ -675,8 +666,8 @@ public class Program
         var row = board.IndexOf("دقیقهٔ ۶۵", StringComparison.Ordinal);
         Check(row >= 0 && !LiveBoardUpdates.IsEarlierMatchState(match, known) && LiveBoardUpdates.IsEarlierMatchState(known, match)
             && LiveBoardUpdates.IsEarlierMatchState(new MatchDto { Status = MatchStatus.Halftime }, match)
-            && board.IndexOf("کارت زرد پرسپولیس", StringComparison.Ordinal) > row
-            && board.IndexOf("تعویض سپاهان", StringComparison.Ordinal) > row && board.Contains("۶۴′"),
+            && board.IndexOf("<b>پرسپولیس</b> · ⚽ ۲۵′ · 🟨 ۶۲′", StringComparison.Ordinal) > row
+            && board.IndexOf("<b>سپاهان</b> · 🟥 ۴۰′ · 🔄 ۶۴′", StringComparison.Ordinal) > row,
             "Minute 65 supersedes minute 60 and shows reported cards and substitutions under the match immediately");
     }
 

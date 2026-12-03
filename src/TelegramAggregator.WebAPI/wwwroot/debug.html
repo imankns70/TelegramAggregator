@@ -475,7 +475,7 @@
                             <div class="scroll-box scroll-queues">
                                 <table>
                                     <thead>
-                                        <tr><th>#</th><th>عنوان</th><th>امتیاز</th><th>زمان</th></tr>
+                                        <tr><th>#</th><th>عنوان</th><th>امتیاز</th><th>زمان انتشار</th></tr>
                                     </thead>
                                     <tbody>
                                         ${count === 0
@@ -485,7 +485,12 @@
                                                     <td class="num">${i + 1}</td>
                                                     <td title="${e(item.title)}">${e(item.title?.substring(0, 65) || "بدون عنوان")}...</td>
                                                     <td class="score ${getScoreClass(item.score || 0)}">${item.score || 0}</td>
-                                                    <td>${item.pubDate || ''}</td>
+                                                    <td title="زمان دریافت: ${e(item.insertTime || '')}">
+                                                        ${e(item.pubDate || '')}<br>
+                                                        <small style="color:${item.isWithinPublicationWindow ? '#0f9' : '#f66'}">
+                                                            ${item.isWithinPublicationWindow ? 'تا ۳ ساعت' : 'بیش از ۳ ساعت'}
+                                                        </small>
+                                                    </td>
                                                 </tr>
                                             `).join('')
                         }
