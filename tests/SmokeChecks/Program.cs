@@ -35,6 +35,18 @@ public class Program
             "An official transfer clears the publication floor");
         Check(!NewsRanker.IsPublishable(NewsRanker.Score(repeatedRumor, [], rankingTime), 80),
             "A rumor cannot fill an otherwise empty publication slot");
+        var routineFootball = new News { Id = 12, Title = "برنامه جدید باشگاه پرسپولیس برای فصل آینده",
+            ShortDescription = "باشگاه جزئیات برنامه تمرینی و فهرست نفرات را اعلام کرد.",
+            PubDate = rankingTime.AddMinutes(-2) };
+        var routineRank = NewsRanker.Score(routineFootball, [], rankingTime);
+        Check(routineRank.Total >= 65 && routineRank.Impact < 23
+            && NewsRanker.IsFootballFallback(routineRank, 58),
+            "Fresh, original football news can fill a quiet publication slot");
+        routineFootball.PubDate = rankingTime.AddMinutes(-50);
+        Check(NewsRanker.IsFootballFallback(NewsRanker.Score(routineFootball, [], rankingTime), 58),
+            "Original football news remains eligible throughout the one-hour publication window");
+        Check(!NewsRanker.IsFootballFallback(NewsRanker.Score(repeatedRumor, [], rankingTime), 58),
+            "A rumor cannot use the football fallback");
         var punditRumor = new News { Id = 5, Title = "احتمال انتقال بازیکن مشهور", ShortDescription =
             "یک خبرنگار اعلام کرد احتمال دارد این انتقال انجام شود اما باشگاه هنوز واکنشی نداشته است.", PubDate = rankingTime.AddMinutes(-2) };
         Check(NewsRanker.Score(punditRumor, [], rankingTime).Total <= 45,
@@ -44,6 +56,8 @@ public class Program
             "A repeated event loses its novelty score");
         Check(!NewsRanker.IsPublishable(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime), 80),
             "A repeated event cannot fill an otherwise empty publication slot");
+        Check(!NewsRanker.IsFootballFallback(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime), 58),
+            "A repeated event cannot use the football fallback");
         Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Total <
             NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
             "An already published event cannot dominate the next slot");

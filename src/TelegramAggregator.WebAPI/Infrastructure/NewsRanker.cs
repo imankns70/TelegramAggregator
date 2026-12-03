@@ -15,6 +15,10 @@ public static class NewsRanker
     public static bool IsPublishable(Result rank, int minimumScore) =>
         rank.Total >= minimumScore && rank.Impact >= 23;
 
+    public static bool IsFootballFallback(Result rank, int minimumScore) =>
+        rank.Total >= minimumScore && rank.Novelty >= 16
+        && rank.Detail >= 10 && !rank.Unconfirmed;
+
     public static Result Score(News news, IReadOnlyList<News> recentlySent, DateTimeOffset now)
     {
         var title = news.Title ?? "";
