@@ -7,6 +7,9 @@ namespace TelegramAggregator.WebAPI.Infrastructure;
 /// </summary>
 public static class NewsEligibility
 {
+    public static bool HasMinimumFootballStoredScore(int? storedScore, int minimumScore) =>
+        storedScore >= minimumScore;
+
     public static string? GetRejectionReason(string? title, string? shortDescription,
         IEnumerable<string> excludedTopicsKeywords, IEnumerable<string> womenKeywords)
     {

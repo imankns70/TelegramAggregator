@@ -242,6 +242,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 })
                 .ToListAsync(ct);
             var minimumScore = _configuration.GetValue<int?>("Ranking:MinimumPublishScore") ?? 80;
+            var minimumFootballStoredScore = _configuration.GetValue<int?>("Ranking:MinimumFootballStoredScore") ?? 80;
             var minimumFootballFallbackScore = _configuration.GetValue<int?>("Ranking:MinimumFootballFallbackScore") ?? 58;
             var minimumOtherSportsScore = _configuration.GetValue<int?>("Ranking:MinimumOtherSportsScore") ?? 90;
             var otherSportRecentlySent = recentlySent.Take(4).Any(n =>
@@ -250,48 +251,42 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 .Select(n => (News: n, Rank: NewsRanker.Score(n, recentlySent, now),
                     IsOtherSport: NewsEligibility.IsOtherSport(n.Title, n.ShortDescription, otherSportsKeywords)))
                 .ToList();
-            var regularFootball = scored.Where(item => !item.IsOtherSport
-                    && NewsRanker.IsPublishable(item.Rank, minimumScore))
-                .OrderByDescending(item => item.Rank.Total)
-                .ThenByDescending(item => item.News.PubDate)
-                .FirstOrDefault();
-            var exceptionalOtherSport = scored.Where(item => item.IsOtherSport
+            var football = NewsRanker.PickHighestStoredScore(scored.Where(item => !item.IsOtherSport
+                    && NewsEligibility.HasMinimumFootballStoredScore(item.News.Score, minimumFootballStoredScore)
+                    && (NewsRanker.IsPublishable(item.Rank, minimumScore)
+                        || NewsRanker.IsFootballFallback(item.Rank, minimumFootballFallbackScore)))
+                .Select(item => (item.News, item.Rank)));
+            var exceptionalOtherSport = NewsRanker.PickHighestStoredScore(scored.Where(item => item.IsOtherSport
                     && !otherSportRecentlySent
                     && NewsEligibility.IsMajorOtherSportEvent(item.News.Title)
                     && NewsRanker.IsPublishable(item.Rank, minimumOtherSportsScore))
-                .OrderByDescending(item => item.Rank.Total)
-                .ThenByDescending(item => item.News.PubDate)
-                .FirstOrDefault();
-            var fallbackFootball = scored.Where(item => !item.IsOtherSport
-                    && NewsRanker.IsFootballFallback(item.Rank, minimumFootballFallbackScore))
-                .OrderByDescending(item => item.Rank.Total)
-                .ThenByDescending(item => item.News.PubDate)
-                .FirstOrDefault();
-            var ranked = regularFootball.News is not null ? regularFootball
-                : exceptionalOtherSport.News is not null ? exceptionalOtherSport : fallbackFootball;
-            var selection = regularFootball.News is not null ? "Football"
-                : exceptionalOtherSport.News is not null ? "ExceptionalOtherSport"
-                : fallbackFootball.News is not null ? "FootballFallback" : "None";
+                .Select(item => (item.News, item.Rank)));
+            var ranked = football.News is not null ? football : exceptionalOtherSport;
+            var selection = football.News is not null
+                ? NewsRanker.IsPublishable(football.Rank, minimumScore) ? "Football" : "FootballFallback"
+                : exceptionalOtherSport.News is not null ? "ExceptionalOtherSport" : "None";
             var legacy = candidates.FirstOrDefault(n => !NewsEligibility.IsOtherSport(
-                n.Title, n.ShortDescription, otherSportsKeywords)) ?? ranked.News;
+                n.Title, n.ShortDescription, otherSportsKeywords)
+                && NewsEligibility.HasMinimumFootballStoredScore(n.Score, minimumFootballStoredScore)) ?? ranked.News;
 
             var mode = _configuration["Ranking:Mode"] ?? "Shadow";
             if (ranked.News is null && mode.Equals("Active", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogInformation(
-                    "No publishable news | CandidateCount={CandidateCount} FootballCount={FootballCount} BestFootballScore={BestFootballScore} BestFootballImpact={BestFootballImpact} OtherSportsCount={OtherSportsCount} BestOtherSportsScore={BestOtherSportsScore} MinimumScore={MinimumScore} FootballFallbackScore={FootballFallbackScore} OtherSportsScore={OtherSportsScore}",
+                    "No publishable news | CandidateCount={CandidateCount} FootballCount={FootballCount} BestFootballStoredScore={BestFootballStoredScore} BestFootballRankScore={BestFootballRankScore} BestFootballImpact={BestFootballImpact} OtherSportsCount={OtherSportsCount} BestOtherSportsRankScore={BestOtherSportsRankScore} MinimumFootballStoredScore={MinimumFootballStoredScore} MinimumRankScore={MinimumRankScore} FootballFallbackRankScore={FootballFallbackRankScore} OtherSportsRankScore={OtherSportsRankScore}",
                     scored.Count, scored.Count(item => !item.IsOtherSport),
+                    scored.Where(item => !item.IsOtherSport).Select(item => (int?)item.News.Score).Max(),
                     scored.Where(item => !item.IsOtherSport).Select(item => (int?)item.Rank.Total).Max(),
                     scored.Where(item => !item.IsOtherSport).Select(item => (int?)item.Rank.Impact).Max(),
                     scored.Count(item => item.IsOtherSport),
                     scored.Where(item => item.IsOtherSport).Select(item => (int?)item.Rank.Total).Max(),
-                    minimumScore, minimumFootballFallbackScore, minimumOtherSportsScore);
+                    minimumFootballStoredScore, minimumScore, minimumFootballFallbackScore, minimumOtherSportsScore);
                 return null;
             }
 
             _logger.LogInformation(
-                "Ranking comparison | CandidateCount={CandidateCount} Selection={Selection} LegacyId={LegacyId} LegacyScore={LegacyScore} NewId={NewId} NewScore={NewScore} EventType={EventType} Impact={Impact} Novelty={Novelty} Reach={Reach} Timeliness={Timeliness} Detail={Detail}",
-                candidates.Count, selection, legacy?.Id, legacy?.Score, ranked.News?.Id, ranked.Rank?.Total,
+                "Ranking comparison | CandidateCount={CandidateCount} Selection={Selection} LegacyId={LegacyId} LegacyStoredScore={LegacyStoredScore} NewId={NewId} NewStoredScore={NewStoredScore} NewRankScore={NewRankScore} EventType={EventType} Impact={Impact} Novelty={Novelty} Reach={Reach} Timeliness={Timeliness} Detail={Detail}",
+                candidates.Count, selection, legacy?.Id, legacy?.Score, ranked.News?.Id, ranked.News?.Score, ranked.Rank?.Total,
                 ranked.Rank?.EventType, ranked.Rank?.Impact, ranked.Rank?.Novelty, ranked.Rank?.Reach,
                 ranked.Rank?.Timeliness, ranked.Rank?.Detail);
 

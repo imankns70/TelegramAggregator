@@ -19,6 +19,13 @@ public static class NewsRanker
         rank.Total >= minimumScore && rank.Novelty >= 16
         && rank.Detail >= 10 && !rank.Unconfirmed;
 
+    public static (News News, Result Rank) PickHighestStoredScore(
+        IEnumerable<(News News, Result Rank)> candidates) =>
+        candidates.OrderByDescending(item => item.News.Score)
+            .ThenByDescending(item => item.Rank.Total)
+            .ThenByDescending(item => item.News.PubDate)
+            .FirstOrDefault();
+
     public static Result Score(News news, IReadOnlyList<News> recentlySent, DateTimeOffset now)
     {
         var title = news.Title ?? "";
