@@ -113,6 +113,15 @@ public static class CaptionMakerExtension
         return string.Join('\n', sections);
     }
 
+    public static string GetPlainText(News item)
+    {
+        // Use the same cleaned, source-independent content as the rich post.
+        var text = Regex.Replace(GetRichHtml(item), @"</(?:p|summary)>|<br\s*/?>", SectionBreak,
+            RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"</?[a-zA-Z][a-zA-Z0-9]*\b[^<>]*>", "");
+        return Shorten(Regex.Replace(WebUtility.HtmlDecode(text), @"\n{3,}", SectionBreak).Trim(), 4000);
+    }
+
     private static string GetBody(string text, string title)
     {
         text = Regex.Replace(text ?? "", @"</(?:p|div|li|h[1-6])\s*>|<br\b[^>]*>", "\n", RegexOptions.IgnoreCase);
@@ -189,6 +198,7 @@ public static class CaptionMakerExtension
     {
         text = Regex.Replace(text ?? "", @"</?[a-zA-Z][a-zA-Z0-9]*\b[^<>]*>", " ");
         text = WebUtility.HtmlDecode(text);
+        text = Regex.Replace(text, @"(?:https?://|www\.)[^\s<>]+", " ", RegexOptions.IgnoreCase);
         text = Regex.Replace(text, @"[\u200B\u200D\uFEFF\u2066-\u2069\u202A-\u202E]", "");
         return Regex.Replace(text, @"\s+", " ").Trim();
     }

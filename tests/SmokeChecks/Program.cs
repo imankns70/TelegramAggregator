@@ -219,6 +219,22 @@ public class Program
                 + "<p>طرفداری</p>",
             Link = "https://www.varzesh3.ir/news/123?first=1&second=2"
         };
+        var tarafdariArticle = new News
+        {
+            Title = "نتیجه مسابقه",
+            ShortDescription = "جزئیات خبر https://www.tarafdari.com/node/123",
+            FullDescription = "<p>به گزارش طرفداری، تیم پیروز شد.</p><p>https://www.tarafdari.com/node/123</p>",
+            Link = "https://www.tarafdari.com/node/123",
+            Score = 150
+        };
+        var tarafdariRich = WebUtility.HtmlDecode(CaptionMakerExtension.GetRichHtml(tarafdariArticle));
+        var tarafdariPlain = CaptionMakerExtension.GetPlainText(tarafdariArticle);
+        Check(tarafdariRich.StartsWith("<p><b>⚡ نتیجه مسابقه</b></p>")
+            && tarafdariRich.Contains("تیم پیروز شد") && !tarafdariRich.Contains("tarafdari.com"),
+            "Tarafdari rich posts follow the shared format without source links");
+        Check(tarafdariPlain.StartsWith("⚡ نتیجه مسابقه") && tarafdariPlain.Contains("تیم پیروز شد")
+            && !tarafdariPlain.Contains("tarafdari.com") && !tarafdariPlain.Contains("<p>"),
+            "Plain fallback uses the same cleaned text without source links");
         var caption = CaptionMakerExtension.GetRichHtml(article);
         var decodedCaption = WebUtility.HtmlDecode(caption);
         Check(decodedCaption.Contains("به گزارش \"خبر فوری\"، هفته پنجم آغاز شد."),

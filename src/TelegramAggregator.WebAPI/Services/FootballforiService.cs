@@ -180,34 +180,46 @@ namespace TelegramAggregator.WebAPI.Services
 
             item.Caption = CaptionMakerExtension.GetRichHtml(item);
             var bot = _serviceProvider.GetRequiredService<ITelegramBotClient>();
-            var summary = item.ShortDescription ?? "";
-            var message = $"{item.Title}\n\n{summary}\n\n{item.Link}";
-            if (message.Length > 4000)
-                message = message[..4000];
             if (!item.CanPublishAt(DateTimeOffset.UtcNow))
                 return false;
             try
             {
-                if (item.ImageUrl is not null)
+                var richMessage = new InputRichMessage
                 {
-                    var richMessage = new InputRichMessage
-                    {
-                        Html = $"<img src=\"{WebUtility.HtmlEncode(imageUrl.AbsoluteUri)}\"/>\n{item.Caption}",
-                        IsRtl = true
-                    };
-                    try
-                    {
-                        await bot.SendRichMessage(chatId: channelId, richMessage: richMessage, cancellationToken: ct);
-                    }
-                    catch (ApiRequestException ex) when (ex.ErrorCode == 400 && !ct.IsCancellationRequested)
-                    {
-                        _logger.LogWarning(ex, "Rich send failed for news {NewsId}; retrying as text", item.Id);
-                        await bot.SendMessage(channelId, message, cancellationToken: ct);
-                    }
+                    Html = item.ImageUrl is not null
+                        ? $"<img src=\"{WebUtility.HtmlEncode(imageUrl.AbsoluteUri)}\"/>\n{item.Caption}"
+                        : item.Caption,
+                    IsRtl = true
+                };
+
+                try
+                {
+                    await bot.SendRichMessage(chatId: channelId, richMessage: richMessage, cancellationToken: ct);
                 }
-                else
+                catch (ApiRequestException ex) when (ex.ErrorCode == 400 && !ct.IsCancellationRequested)
                 {
-                    await bot.SendMessage(channelId, message, cancellationToken: ct);
+                    if (item.ImageUrl is not null)
+                    {
+                        _logger.LogWarning(ex, "Rich image send failed for news {NewsId}; retrying without image", item.Id);
+                        try
+                        {
+                            await bot.SendRichMessage(chatId: channelId, richMessage: new InputRichMessage
+                            {
+                                Html = item.Caption,
+                                IsRtl = true
+                            }, cancellationToken: ct);
+                        }
+                        catch (ApiRequestException retryEx) when (retryEx.ErrorCode == 400 && !ct.IsCancellationRequested)
+                        {
+                            _logger.LogWarning(retryEx, "Text-only rich send failed for news {NewsId}; retrying as plain text", item.Id);
+                            await bot.SendMessage(channelId, CaptionMakerExtension.GetPlainText(item), cancellationToken: ct);
+                        }
+                    }
+                    else
+                    {
+                        _logger.LogWarning(ex, "Rich send failed for news {NewsId}; retrying as plain text", item.Id);
+                        await bot.SendMessage(channelId, CaptionMakerExtension.GetPlainText(item), cancellationToken: ct);
+                    }
                 }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
