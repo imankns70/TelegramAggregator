@@ -87,7 +87,7 @@ public class LiveBoardBackgroundService(
         var now = DateTimeOffset.UtcNow;
         if (_calendarDay != day.Start)
         {
-            // A batch started before Tehran midnight contains the previous day's fixtures.
+            // A batch started before the 01:00 Tehran board rollover contains the previous day's fixtures.
             _calendarRefresh = null;
             _nextCalendarRefresh = now;
             _calendarDay = day.Start;
@@ -373,9 +373,9 @@ public class LiveBoardBackgroundService(
             .Select(match => (TimeSpan?)(match.StartUtc - now - TimeSpan.FromMinutes(1))).Min();
         if (nextStart is { } untilStart && untilStart < interval)
             interval = untilStart;
-        var untilMidnight = day.End - now;
-        if (untilMidnight < interval)
-            interval = untilMidnight;
+        var untilRollover = day.End - now;
+        if (untilRollover < interval)
+            interval = untilRollover;
         return interval < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : interval;
     }
 

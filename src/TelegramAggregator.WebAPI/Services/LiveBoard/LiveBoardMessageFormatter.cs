@@ -144,7 +144,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     }
 
     private static string FormatDate(DateTimeOffset time) =>
-        ToPersianNumerals(LiveBoardMatchDay.ToTehran(time)
+        ToPersianNumerals(LiveBoardMatchDay.ToTehran(LiveBoardMatchDay.GetUtcBounds(time).Start)
             .ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")));
 
     private static string FormatMatchLine(MatchDto match)

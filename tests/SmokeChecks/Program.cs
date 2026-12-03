@@ -410,12 +410,16 @@ public class Program
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
         var beforeMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc.AddSeconds(-1));
         var afterMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc);
-        Check(beforeMidnight.End == midnightUtc && afterMidnight.Start == midnightUtc
-            && afterMidnight.End == midnightUtc.AddDays(1), "Live board day resets at Tehran midnight");
+        var oneAmUtc = midnightUtc.AddHours(1);
+        var afterOneAm = LiveBoardMatchDay.GetUtcBounds(oneAmUtc);
+        Check(beforeMidnight.Start == afterMidnight.Start && afterMidnight.End == oneAmUtc
+            && afterOneAm.Start == oneAmUtc && afterOneAm.End == oneAmUtc.AddDays(1),
+            "Live board day resets at 01:00 Tehran time");
         var staleFetch = midnightUtc.AddSeconds(-1);
         Check(formatter.Format(new List<MatchDto>(), staleFetch, boardTime: staleFetch).Contains("جمعه ۶ آذر ۱۴۰۵")
-            && formatter.Format(new List<MatchDto>(), staleFetch, boardTime: midnightUtc).Contains("شنبه ۷ آذر ۱۴۰۵"),
-            "The Persian date follows the current Tehran day even when the last fetch was yesterday");
+            && formatter.Format(new List<MatchDto>(), staleFetch, boardTime: midnightUtc).Contains("جمعه ۶ آذر ۱۴۰۵")
+            && formatter.Format(new List<MatchDto>(), staleFetch, boardTime: oneAmUtc).Contains("شنبه ۷ آذر ۱۴۰۵"),
+            "The Persian board date changes at 01:00 Tehran time");
         Check(formatter.Format(new List<MatchDto>(), midnightUtc).Contains("فعلاً بازی‌ای برای امروز در دسترس نیست."),
             "Empty live board refers to today's fixtures");
 
@@ -594,14 +598,14 @@ public class Program
                             "id": 123, "pageUrl": "/matches/123",
                             "home": { "name": "Persepolis" }, "away": { "name": "Sepahan" },
                             "status": {
-                                "utcTime": "2026-11-30T20:29:00Z", "started": true, "finished": true, "scoreStr": "1 - 0"
+                                "utcTime": "2026-11-30T20:30:00Z", "started": true, "finished": true, "scoreStr": "2 - 1"
                             }
                         },
                         {
                             "id": 456, "pageUrl": "/matches/456",
                             "home": { "name": "Persepolis" }, "away": { "name": "Sepahan" },
                             "status": {
-                                "utcTime": "2026-11-30T20:30:00Z", "started": true, "scoreStr": "1 - 0",
+                                "utcTime": "2026-11-30T21:30:00Z", "started": true, "scoreStr": "1 - 0",
                                 "liveTime": { "short": "39\u200e’\u200e" }
                             }
                         }
@@ -613,8 +617,8 @@ public class Program
             {
                 "general": { "matchId": 123, "parentLeagueId": 523 },
                 "header": {
-                    "status": { "utcTime": "2026-11-30T20:29:00Z", "started": true, "finished": true },
-                    "teams": [{ "name": "Persepolis", "score": 1 }, { "name": "Sepahan", "score": 0 }]
+                    "status": { "utcTime": "2026-11-30T20:30:00Z", "started": true, "finished": true },
+                    "teams": [{ "name": "Persepolis", "score": 2 }, { "name": "Sepahan", "score": 1 }]
                 }
             }
             """;
@@ -623,7 +627,7 @@ public class Program
                 "general": { "matchId": 456, "parentLeagueId": 523 },
                 "header": {
                     "status": {
-                        "utcTime": "2026-11-30T20:30:00Z", "started": true,
+                        "utcTime": "2026-11-30T21:30:00Z", "started": true,
                         "liveTime": { "short": "90\u200e+\u200e3\u200e’\u200e" }
                     },
                     "teams": [{ "name": "Persepolis", "score": 5 }, { "name": "Sepahan", "score": 0 }]
@@ -646,8 +650,9 @@ public class Program
         var yesterday = today.AddDays(-1);
         var previousDay = (await scraper.GetMatchesForDayAsync(competition, yesterday, CancellationToken.None)).Single();
         var currentDay = (await scraper.GetMatchesForDayAsync(competition, today, CancellationToken.None)).Single();
-        Check(previousDay.SourceMatchId == "123" && previousDay.HasFinalDetails && currentDay.SourceMatchId == "456",
-            "A large FotMob page still supplies today's and yesterday's Tehran fixtures");
+        Check(previousDay.SourceMatchId == "123" && previousDay.HasFinalDetails && previousDay.HomeScore == 2
+            && currentDay.SourceMatchId == "456",
+            "A 00:00-01:00 Tehran fixture stays on the preceding board day");
         var display = new LiveBoardMessageFormatter().Format([currentDay], null, boardTime: today);
         Check(currentDay.HomeScore == 5 && currentDay.Minute == 90 && display.Contains("دقیقهٔ ۹۰+۳"),
             "A newer match page supplies the score and minute, even with bidirectional formatting");
@@ -672,7 +677,7 @@ public class Program
             StringComparison.Ordinal);
         var stalePreviousDay = (await scraper.GetMatchesForDayAsync(
             competition, yesterday, CancellationToken.None, cachedFinal)).Single();
-        Check(stalePreviousDay.Status == MatchStatus.Finished && stalePreviousDay.HomeScore == 1,
+        Check(stalePreviousDay.Status == MatchStatus.Finished && stalePreviousDay.HomeScore == 2,
             "Yesterday's confirmed result survives a calendar that still lists the game as upcoming");
     }
 

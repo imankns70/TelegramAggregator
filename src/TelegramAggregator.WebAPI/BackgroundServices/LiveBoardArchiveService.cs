@@ -67,9 +67,9 @@ public sealed class LiveBoardArchiveService(
             var delay = live.Count > 0
                 ? TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds - (now - started).TotalSeconds))
                 : TimeSpan.FromMinutes(complete ? 15 : 1);
-            var untilMidnight = today.End - now;
-            if (untilMidnight > TimeSpan.Zero)
-                await Task.Delay(untilMidnight < delay ? untilMidnight : delay, stoppingToken);
+            var untilRollover = today.End - now;
+            if (untilRollover > TimeSpan.Zero)
+                await Task.Delay(untilRollover < delay ? untilRollover : delay, stoppingToken);
         }
     }
 
