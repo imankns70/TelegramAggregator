@@ -46,6 +46,21 @@ public static class NewsUrl
             return SportSourceEnumeration.Football360.Id;
         }
 
+        if (IsHost(host, "khabaronline.ir"))
+        {
+            return SportSourceEnumeration.KhabarOnline.Id;
+        }
+
+        if (IsHost(host, "tasnimnews.ir"))
+        {
+            return SportSourceEnumeration.Tasnim.Id;
+        }
+
+        if (IsHost(host, "mehrnews.com"))
+        {
+            return SportSourceEnumeration.Mehr.Id;
+        }
+
         throw new ArgumentException("Unknown news source host.", nameof(value));
     }
 

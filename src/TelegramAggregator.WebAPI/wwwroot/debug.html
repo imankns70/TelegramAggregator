@@ -392,14 +392,20 @@
             "ورزش سه | آخرین اخبار ورزشی",
             "طرفداری",
             "خبرورزشی؛ آخرین اخبار ورزشی ایران و جهان",
-            "فوتبال 360"
+            "فوتبال 360",
+            "خبرآنلاین",
+            "تسنیم",
+            "مهر"
         ];
 
         const sportSourceNames = {
             "ورزش سه | آخرین اخبار ورزشی": "ورزش سه",
             "طرفداری": "طرفداری",
             "خبرورزشی؛ آخرین اخبار ورزشی ایران و جهان": "خبرورزشی",
-            "فوتبال 360": "فوتبال 360"
+            "فوتبال 360": "فوتبال 360",
+            "خبرآنلاین": "خبرآنلاین",
+            "تسنیم": "تسنیم",
+            "مهر": "مهر"
         };
 
         const statsEl = document.getElementById('stats');
@@ -454,8 +460,9 @@
                     <div class="stat-box"><span class="stat-num" style="color:${color};">${nf(d.acceptanceRate)}%</span>درصد قبولی</div>
                 `;
 
-                queuesEl.innerHTML = ALL_SOURCES.map(sourceName => {
-                    const items = d.queues[sourceName] || [];
+                const sources = [...new Set([...ALL_SOURCES, ...Object.keys(d.queues || {})])];
+                queuesEl.innerHTML = sources.map(sourceName => {
+                    const items = d.queues?.[sourceName] || [];
                     const count = items.length;
                     const borderColor = count > 15 ? '#f66' : count > 8 ? '#ff0' : '#0f9';
                     const displayName = sportSourceNames[sourceName] || sourceName;
@@ -544,7 +551,7 @@
 
             } catch (err) {
                 console.error(err);
-                debugTimesEl.innerHTML = `<span style="color:#f66;">خطا در دریافت داده‌ها</span>`;
+                statsEl.innerHTML = `<div class="stat-box" style="color:#f66;">خطا در دریافت داده‌ها</div>`;
                 startCountdown();
             } finally {
                 isLoading = false;

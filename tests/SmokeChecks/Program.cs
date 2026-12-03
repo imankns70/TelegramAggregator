@@ -17,6 +17,9 @@ public class Program
         Check(NewsUrl.GetSourceId("https://football360.ir/post/123") == 4, "Football360 identity");
         Check(NewsUrl.GetSourceId("https://www.varzesh3.ir/news/123") == 1, "New Varzesh3 domain uses the existing source ID");
         Check(NewsUrl.GetSourceId("https://www.varzesh3.com/news/123") == 1, "Legacy Varzesh3 links still use the same ID");
+        Check(NewsUrl.GetSourceId("https://www.khabaronline.ir/news/123") == 5, "KhabarOnline identity");
+        Check(NewsUrl.GetSourceId("https://www.tasnimnews.ir/fa/news/123") == 6, "Tasnim identity");
+        Check(NewsUrl.GetSourceId("https://www.mehrnews.com/news/123") == 7, "Mehr identity");
 
         var rankingTime = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
         var decisiveResult = new News { Id = 1, Title = "صعود تیم کم‌نام‌ونشان به فینال", ShortDescription =
@@ -145,6 +148,8 @@ public class Program
             """;
         var parser = new RssParserService(NullLogger<RssParserService>.Instance);
         Check(parser.Parse(rss, feedUrl).Single().PubDate == publishedAt, "Varzesh3 ISO dates without an offset are UTC");
+        Check(parser.Parse("\uFEFF" + rss, feedUrl).Single().PubDate == publishedAt,
+            "RSS feeds with a UTF-8 BOM are parsed");
 
         if (args.Contains("--live-varzesh3", StringComparer.Ordinal))
         {
@@ -154,6 +159,28 @@ public class Program
             var liveItems = parser.Parse(liveFeed, feedUrl).ToList();
             Check(liveItems.Count > 0, "The live Varzesh3 feed returned recent news");
             Check(liveItems.All(item => NewsUrl.GetSourceId(item.Link) == 1), $"Mapped all {liveItems.Count} live items to Varzesh3");
+        }
+
+        if (args.Contains("--live-news-sources", StringComparer.Ordinal))
+        {
+            using var liveClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var liveHttp = new HttpHelperService(liveClient, NullLogger<HttpHelperService>.Instance);
+            var feeds = new (string Url, int SourceId)[]
+            {
+                ("https://www.khabaronline.ir/rss/tp/64", 5),
+                ("https://www.khabaronline.ir/rss/tp/71", 5),
+                ("https://www.khabaronline.ir/rss/tp/65", 5),
+                ("https://www.tasnimnews.ir/fa/rss/feeds/3/0/0/0", 6),
+                ("https://www.mehrnews.com/rss/tp/9", 7)
+            };
+            foreach (var (feedAddress, sourceId) in feeds)
+            {
+                var liveFeed = await liveHttp.GetStringAsync(feedAddress);
+                var liveItems = parser.Parse(liveFeed, feedAddress).ToList();
+                Check(liveItems.Count > 0, $"The live feed returned news: {feedAddress}");
+                Check(liveItems.All(item => NewsUrl.GetSourceId(item.Link) == sourceId),
+                    $"Mapped all live items to source {sourceId}: {feedAddress}");
+            }
         }
 
         var url = NewsUrl.Normalize("https://WWW.TARAFDARI.COM/News/ABC?id=1&utm_source=test#section");

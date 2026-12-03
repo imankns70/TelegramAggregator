@@ -24,7 +24,7 @@ public class RssParserService : IRssParserService
 
         try
         {
-            using var input = new StringReader(xml);
+            using var input = new StringReader(xml.TrimStart('\uFEFF'));
             using var reader = XmlReader.Create(input, new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
