@@ -122,6 +122,14 @@ public class Program
         Check(parser.Parse("\uFEFF" + rss, feedUrl).Single().PubDate == publishedAt,
             "RSS feeds with a UTF-8 BOM are parsed");
 
+        Check(NewsEligibility.IsVideoNews(new NewsItem { Type = "VIDEO" }), "Explicit video type is rejected");
+        Check(NewsEligibility.IsVideoNews(new NewsItem { VideoUrl = "https://example.com/clip.mp4" }), "Video attachment is rejected");
+        Check(NewsEligibility.IsVideoNews(new NewsItem { Title = "ویدئو خلاصه بازی" }), "Video headline is rejected");
+        Check(!NewsEligibility.IsVideoNews(new NewsItem { Title = "گالری تصاویر مسابقه" }), "Photo gallery is not a video");
+        Check(!NewsEligibility.IsVideoNews(football), "Regular news remains eligible");
+        var videoRss = rss.Replace("</item>", "<enclosure url=\"https://example.com/clip.mp4\" length=\"100\" type=\"video/mp4\" /></item>");
+        Check(NewsEligibility.IsVideoNews(parser.Parse(videoRss, feedUrl).Single()), "RSS video enclosure is rejected");
+
         if (args.Contains("--live-varzesh3", StringComparer.Ordinal))
         {
             using var liveClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };

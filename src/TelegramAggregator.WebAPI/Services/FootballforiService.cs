@@ -95,6 +95,21 @@ namespace TelegramAggregator.WebAPI.Services
 
             if (allItems.Any())
             {
+                // Detect video pages before the repository can enqueue them.
+                await Parallel.ForEachAsync(allItems, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = 3,
+                    CancellationToken = ct
+                }, async (item, token) =>
+                {
+                    if (NewsEligibility.IsVideoNews(item)
+                        || await _imageExtractor.HasVideoAsync(item.Link, token))
+                    {
+                        item.Type = "Video";
+                    }
+                    token.ThrowIfCancellationRequested();
+                });
+
                 await _newsRepository.ProcessNewsAsync(allItems, _footbalForiSettings, ct);
 
             }

@@ -32,6 +32,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
         public async Task InQueueRangeAsync(List<NewsItem> newsItems, CancellationToken ct)
         {
+            newsItems = newsItems.Where(item => !NewsEligibility.IsVideoNews(item)).ToList();
             // Bulk-load all IDs in one query instead of N+1 queries
             var ids = newsItems.Select(n => n.Id).ToHashSet();
             var newsInDb = await GetAll()
@@ -44,7 +45,9 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
             {
                 if (dbLookup.TryGetValue(newsItem.Id.GetValueOrDefault(), out var news))
                 {
-                    if (news.NewsStatusId == StatusEnumeration.Sent.Id)
+                    if (news.NewsStatusId == StatusEnumeration.Sent.Id
+                        || news.Histories.Any(history => history.NewsStatusId == StatusEnumeration.Decay.Id
+                            && history.Reason == "خبر ویدئویی"))
                         continue;
                     news.Score = newsItem.Score;
                     if (news.NewsStatusId != StatusEnumeration.InQueue.Id)
@@ -69,10 +72,35 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
             newsItems = newsItems
                 .GroupBy(item => ClearUrl(item.Link))
-                .Select(group => group.First())
+                .Select(group => group.FirstOrDefault(NewsEligibility.IsVideoNews) ?? group.First())
                 .ToList();
             await ReceiveRangeAsync(newsItems, ct);
             newsItems = newsItems.Where(item => item.Id.HasValue).ToList();
+            var videoIds = newsItems.Where(NewsEligibility.IsVideoNews)
+                .Select(item => item.Id.GetValueOrDefault()).ToHashSet();
+            if (videoIds.Count > 0)
+            {
+                var videos = await GetAll().Include(n => n.Histories)
+                    .Where(n => videoIds.Contains(n.Id)).ToListAsync(ct);
+                foreach (var video in videos)
+                {
+                    if (video.NewsStatusId == StatusEnumeration.Sent.Id
+                        || video.NewsStatusId == StatusEnumeration.Decay.Id)
+                        continue;
+
+                    video.NewsStatusId = StatusEnumeration.Decay.Id;
+                    video.Histories.Add(new NewsHistory
+                    {
+                        NewsStatusId = StatusEnumeration.Decay.Id,
+                        InsertDate = DateTimeOffset.UtcNow,
+                        Reason = "خبر ویدئویی"
+                    });
+                }
+
+                await _context.SaveChangesAsync(ct);
+            }
+
+            newsItems = newsItems.Where(item => !NewsEligibility.IsVideoNews(item)).ToList();
             List<NewsItem> inQueueList = new List<NewsItem>();
 
             var eightHoursAgo = DateTimeOffset.UtcNow.AddHours(-8);

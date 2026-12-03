@@ -1,4 +1,6 @@
 #nullable enable
+using TelegramAggregator.WebAPI.Models;
+
 namespace TelegramAggregator.WebAPI.Infrastructure;
 
 /// <summary>
@@ -6,6 +8,18 @@ namespace TelegramAggregator.WebAPI.Infrastructure;
 /// </summary>
 public static class NewsEligibility
 {
+    public static bool IsVideoNews(NewsItem item)
+    {
+        if (string.Equals(item.Type?.Trim(), "Video", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrWhiteSpace(item.VideoUrl))
+            return true;
+
+        // Photo galleries and slides are not video items.
+        var title = item.Title ?? string.Empty;
+        return new[] { "ویدیو", "ویدئو", "فیلم", "کلیپ" }
+            .Any(keyword => title.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
+
     public static string? GetLowPriorityReason(string? title, string? shortDescription,
         IEnumerable<string> excludedTopicsKeywords, IEnumerable<string> womenKeywords)
     {

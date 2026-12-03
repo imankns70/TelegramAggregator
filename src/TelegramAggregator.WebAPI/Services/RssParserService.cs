@@ -42,6 +42,9 @@ public class RssParserService : IRssParserService
                     PubDate = (entry.PublishDate == DateTimeOffset.MinValue
                         ? entry.LastUpdatedTime
                         : entry.PublishDate).ToUniversalTime(),
+                    Type = entry.Links.Any(link => string.Equals(link.RelationshipType, "enclosure", StringComparison.OrdinalIgnoreCase)
+                        && link.MediaType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true)
+                        ? "Video" : "News",
                     SourceName = feed.Title?.Text ?? "RSS"
                 })
                 .Where(item => !string.IsNullOrWhiteSpace(item.Title)
