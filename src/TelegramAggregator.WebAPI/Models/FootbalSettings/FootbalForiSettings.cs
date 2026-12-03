@@ -23,6 +23,7 @@ namespace TelegramAggregator.WebAPI.Models.FootbalSettings
         public string BotNameDev { get; set; } 
         public List<string> VideoKeywords { get; set; }
         public List<string> OtherSportsKeywords { get; set; } 
+        public List<string> ExcludedTopicsKeywords { get; set; } = new();
         public List<string> WomenKeywords { get; set; } 
         public List<SourceConfig> Sources { get; set; }= new List<SourceConfig>();
 

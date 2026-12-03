@@ -31,6 +31,10 @@ public class Program
         Check(NewsRanker.Score(officialTransfer, [], rankingTime).Total >
             NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
             "Official confirmation outranks a transfer rumor");
+        Check(NewsRanker.IsPublishable(NewsRanker.Score(officialTransfer, [], rankingTime), 80),
+            "An official transfer clears the publication floor");
+        Check(!NewsRanker.IsPublishable(NewsRanker.Score(repeatedRumor, [], rankingTime), 80),
+            "A rumor cannot fill an otherwise empty publication slot");
         var punditRumor = new News { Id = 5, Title = "احتمال انتقال بازیکن مشهور", ShortDescription =
             "یک خبرنگار اعلام کرد احتمال دارد این انتقال انجام شود اما باشگاه هنوز واکنشی نداشته است.", PubDate = rankingTime.AddMinutes(-2) };
         Check(NewsRanker.Score(punditRumor, [], rankingTime).Total <= 45,
@@ -38,6 +42,8 @@ public class Program
         var previouslySent = new News { Id = 4, Title = decisiveResult.Title, PubDate = rankingTime.AddMinutes(-20) };
         Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Novelty == 0,
             "A repeated event loses its novelty score");
+        Check(!NewsRanker.IsPublishable(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime), 80),
+            "A repeated event cannot fill an otherwise empty publication slot");
         Check(NewsRanker.Score(decisiveResult, [previouslySent], rankingTime).Total <
             NewsRanker.Score(repeatedRumor, [], rankingTime).Total,
             "An already published event cannot dominate the next slot");
@@ -47,10 +53,29 @@ public class Program
             PubDate = rankingTime.AddMinutes(-20) };
         Check(NewsRanker.Score(decisiveResult, [unrelated], rankingTime).Novelty == 20,
             "Different length alone does not make unrelated headlines duplicates");
-        var otherSport = new News { Id = 7, Title = "پیروزی قاطع تیم والیبال در لیگ قهرمانان",
+        var otherSport = new News { Id = 7, Title = "پیروزی تیم والیبال در لیگ قهرمانان",
             ShortDescription = "تیم والیبال پس از یک مسابقه حساس برنده شد.", PubDate = rankingTime.AddMinutes(-2) };
-        Check(NewsRanker.Score(otherSport, [], rankingTime).Total <= 5,
-            "Other sports do not win the football ranking");
+        Check(NewsEligibility.IsOtherSport(otherSport.Title, otherSport.ShortDescription, ["والیبال"]),
+            "Volleyball is identified as another sport");
+        Check(NewsEligibility.IsOtherSport("تیم والیبال بانوان ایران قهرمان جهان شد", "", ["والیبال"]),
+            "Women's volleyball can use the other sport rules");
+        Check(!NewsEligibility.IsMajorOtherSportEvent(otherSport.Title),
+            "An ordinary volleyball win is not an exceptional event");
+        Check(!NewsEligibility.IsMajorOtherSportEvent("قهرمان جهان درباره آینده والیبال صحبت کرد"),
+            "A former champion's comment is not a new title");
+        Check(!NewsEligibility.IsMajorOtherSportEvent("تیم هندبال به فینال مسابقات استانی صعود کرد"),
+            "A local final does not clear the exceptional event gate");
+        var worldChampion = new News { Id = 10, Title = "تیم والیبال ایران قهرمان جهان شد",
+            ShortDescription = "تیم ملی والیبال ایران در دیدار نهایی پیروز شد و برای نخستین بار عنوان قهرمانی جهان را به دست آورد.",
+            PubDate = rankingTime.AddMinutes(-2) };
+        Check(NewsEligibility.IsMajorOtherSportEvent(worldChampion.Title)
+            && NewsRanker.IsPublishable(NewsRanker.Score(worldChampion, [], rankingTime), 90),
+            "A confirmed world title clears the stricter other sports threshold");
+        var rumoredChampion = new News { Id = 11, Title = "احتمال قهرمانی جهان برای تیم والیبال ایران",
+            ShortDescription = "این تیم هنوز در مسابقات حضور دارد و نتیجه نهایی مشخص نیست.",
+            PubDate = rankingTime.AddMinutes(-2) };
+        Check(!NewsRanker.IsPublishable(NewsRanker.Score(rumoredChampion, [], rankingTime), 90),
+            "A speculative title cannot clear the other sports threshold");
         var mereQuote = new News { Id = 8, Title = "سرمربی گفت با یک پیروزی به صدر نمی‌رسیم",
             ShortDescription = "او در نشست خبری درباره شرایط تیم صحبت کرد.", PubDate = rankingTime.AddMinutes(-2) };
         Check(NewsRanker.Score(mereQuote, [], rankingTime).EventType != "MatchOrCompetition",
@@ -68,6 +93,8 @@ public class Program
             "Olympic committee politics is rejected before ranking");
         Check(NewsEligibility.GetRejectionReason("صعود تیم فوتبال به المپیک", "بازی حساس فوتبال مردان", blockedSports, []) is null,
             "Men's Olympic football remains eligible");
+        Check(!NewsEligibility.IsOtherSport("صعود تیم فوتبال به المپیک", "بازی حساس فوتبال مردان", ["المپیک"]),
+            "An explicit football headline retains football priority");
 
         const string feedUrl = "https://www.varzesh3.ir/rss/all";
         var publishedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds());

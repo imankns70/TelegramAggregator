@@ -125,7 +125,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
             await ReceiveRangeAsync(newsItems, ct);
             newsItems = newsItems.Where(item => item.Id.HasValue).ToList();
             var videoKeywords = footbalForiSettings.VideoKeywords;
-            var otherSportsKeywords = footbalForiSettings.OtherSportsKeywords;
+            var excludedTopicsKeywords = footbalForiSettings.ExcludedTopicsKeywords;
             var womenKeywords = footbalForiSettings.WomenKeywords;
 
             // استفاده از List برای نگه داشتن decay با دلیل
@@ -145,11 +145,13 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
                 int sportSourceId = NewsUrl.GetSourceId(item.Link);
 
-                var nonFootballReason = NewsEligibility.GetRejectionReason(
-                    item.Title, item.ShortDescription, otherSportsKeywords, womenKeywords);
-                if (nonFootballReason is not null)
+                var rejectionReason = NewsEligibility.GetRejectionReason(
+                    item.Title, item.ShortDescription, excludedTopicsKeywords,
+                    NewsEligibility.IsOtherSport(item.Title, item.ShortDescription,
+                        footbalForiSettings.OtherSportsKeywords) ? [] : womenKeywords);
+                if (rejectionReason is not null)
                 {
-                    decayList.Add((nonFootballReason, item));
+                    decayList.Add((rejectionReason, item));
                     continue;
                 }
 
@@ -216,15 +218,18 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
             var otherSportsKeywords = _configuration.GetSection("FootbalForiSettings:OtherSportsKeywords")
                 .Get<string[]>() ?? [];
+            var excludedTopicsKeywords = _configuration.GetSection("FootbalForiSettings:ExcludedTopicsKeywords")
+                .Get<string[]>() ?? [];
             var womenKeywords = _configuration.GetSection("FootbalForiSettings:WomenKeywords")
                 .Get<string[]>() ?? [];
             candidates = candidates.Where(n => NewsEligibility.GetRejectionReason(
-                n.Title, n.ShortDescription, otherSportsKeywords, womenKeywords) is null).ToList();
+                n.Title, n.ShortDescription, excludedTopicsKeywords,
+                NewsEligibility.IsOtherSport(n.Title, n.ShortDescription,
+                    otherSportsKeywords) ? [] : womenKeywords) is null).ToList();
 
             if (candidates.Count == 0)
                 return null;
 
-            var legacy = candidates[0];
             var recentlySent = await GetAll().AsNoTracking()
                 .Where(n => n.NewsStatusId == StatusEnumeration.Sent.Id && n.SentDate >= now.AddHours(-6))
                 .OrderByDescending(n => n.SentDate)
@@ -236,19 +241,39 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                     ShortDescription = n.ShortDescription
                 })
                 .ToListAsync(ct);
+            var minimumScore = _configuration.GetValue<int?>("Ranking:MinimumPublishScore") ?? 80;
+            var minimumOtherSportsScore = _configuration.GetValue<int?>("Ranking:MinimumOtherSportsScore") ?? 90;
+            var otherSportRecentlySent = recentlySent.Take(4).Any(n =>
+                NewsEligibility.IsOtherSport(n.Title, n.ShortDescription, otherSportsKeywords));
             var ranked = candidates
-                .Select(n => (News: n, Rank: NewsRanker.Score(n, recentlySent, now)))
-                .OrderByDescending(item => item.Rank.Total)
+                .Select(n => (News: n, Rank: NewsRanker.Score(n, recentlySent, now),
+                    IsOtherSport: NewsEligibility.IsOtherSport(n.Title, n.ShortDescription, otherSportsKeywords)))
+                .Where(item => item.IsOtherSport
+                    ? !otherSportRecentlySent
+                      && NewsEligibility.IsMajorOtherSportEvent(item.News.Title)
+                      && NewsRanker.IsPublishable(item.Rank, minimumOtherSportsScore)
+                    : NewsRanker.IsPublishable(item.Rank, minimumScore))
+                .OrderBy(item => item.IsOtherSport)
+                .ThenByDescending(item => item.Rank.Total)
                 .ThenByDescending(item => item.News.PubDate)
-                .First();
+                .FirstOrDefault();
+            var legacy = candidates.FirstOrDefault(n => !NewsEligibility.IsOtherSport(
+                n.Title, n.ShortDescription, otherSportsKeywords)) ?? ranked.News;
+
+            var mode = _configuration["Ranking:Mode"] ?? "Shadow";
+            if (ranked.News is null && mode.Equals("Active", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogInformation("No publishable news | CandidateCount={CandidateCount} MinimumScore={MinimumScore}",
+                    candidates.Count, minimumScore);
+                return null;
+            }
 
             _logger.LogInformation(
                 "Ranking comparison | CandidateCount={CandidateCount} LegacyId={LegacyId} LegacyScore={LegacyScore} NewId={NewId} NewScore={NewScore} EventType={EventType} Impact={Impact} Novelty={Novelty} Reach={Reach} Timeliness={Timeliness} Detail={Detail}",
-                candidates.Count, legacy.Id, legacy.Score, ranked.News.Id, ranked.Rank.Total,
-                ranked.Rank.EventType, ranked.Rank.Impact, ranked.Rank.Novelty, ranked.Rank.Reach,
-                ranked.Rank.Timeliness, ranked.Rank.Detail);
+                candidates.Count, legacy?.Id, legacy?.Score, ranked.News?.Id, ranked.Rank?.Total,
+                ranked.Rank?.EventType, ranked.Rank?.Impact, ranked.Rank?.Novelty, ranked.Rank?.Reach,
+                ranked.Rank?.Timeliness, ranked.Rank?.Detail);
 
-            var mode = _configuration["Ranking:Mode"] ?? "Shadow";
             return mode.Equals("Active", StringComparison.OrdinalIgnoreCase) ? ranked.News : legacy;
         }
 

@@ -4,13 +4,16 @@ using System.Text.RegularExpressions;
 namespace TelegramAggregator.WebAPI.Infrastructure;
 
 /// <summary>
-/// Ranks a football event at publication time. The stored News.Score remains the
+/// Ranks a sports event at publication time. The stored News.Score remains the
 /// legacy ingestion score, so old and new rankings can be compared on the same candidates.
 /// </summary>
 public static class NewsRanker
 {
     public sealed record Result(int Total, int Impact, int Novelty, int Reach,
         int Timeliness, int Detail, string EventType, bool Unconfirmed);
+
+    public static bool IsPublishable(Result rank, int minimumScore) =>
+        rank.Total >= minimumScore && rank.Impact >= 23;
 
     public static Result Score(News news, IReadOnlyList<News> recentlySent, DateTimeOffset now)
     {
@@ -64,17 +67,20 @@ public static class NewsRanker
             total = Math.Min(total, 45);
         if (eventType == "Transfer" && HasAny(title, "مانع", "مخالف", "در خطر", "منتفی"))
             total = Math.Min(total, 45);
+        if (eventType == "MajorChampionship" && title.Contains('؟'))
+            total = Math.Min(total, 45);
         if (HasAny(title, "مسلمان شد", "مسلمان شدن", "ازدواج کرد", "زندگی شخصی", "همسرش", "پسرش"))
             total = Math.Min(total, 35);
         if (HasAny(text, "وزارت امور خارجه", "وزیر خزانه داری", "وزیر خزانه‌داری",
-                "والیبال", "پروجکت ورشو", "دارت جهان", "فوتسال", "فرمول یک", "فرمول ۱",
-                "فورمول یک", "f۱", "f1", "مک‌لارن", "بانوان", "فوتبال زنان"))
+                "پروجکت ورشو", "دارت جهان"))
             total = Math.Min(total, 5);
         return new Result(total, impact, novelty, reach, timeliness, details, eventType, unconfirmed && !confirmed);
     }
 
     private static (string EventType, int Impact) Classify(string title, bool confirmed, bool unconfirmed)
     {
+        if (NewsEligibility.IsMajorOtherSportEvent(title))
+            return ("MajorChampionship", 35);
         if (HasAny(title, "محروم شد", "جریمه شد", "رأی کمیته", "رای کمیته",
                 "شکایت", "حکم یوفا", "کنار رفتند"))
             return ("Ruling", 29);
