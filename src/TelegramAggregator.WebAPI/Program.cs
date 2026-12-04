@@ -97,8 +97,6 @@ if (builder.Configuration.GetValue<bool>("Worker:FetchEnabled")
 
 if (builder.Configuration.GetValue<bool>("LiveBoardSettings:Enabled"))
 {
-    builder.Services.AddSingleton<LiveBoardArchiveService>();
-    builder.Services.AddHostedService(services => services.GetRequiredService<LiveBoardArchiveService>());
     builder.Services.AddHostedService<LiveBoardBackgroundService>();
 }
 

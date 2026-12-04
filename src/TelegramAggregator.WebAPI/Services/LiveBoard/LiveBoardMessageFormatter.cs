@@ -40,6 +40,63 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         return today + suffix;
     }
 
+    internal sealed record BoardPage(int DayOffset, string Content);
+
+    // Every match is rendered somewhere, even on days when Telegram's message limit is exceeded.
+    internal static List<BoardPage> FormatSourcePages(IReadOnlyList<MatchDto> matches,
+        DateTimeOffset now, DateTimeOffset? lastFetch, int refreshSeconds, IReadOnlySet<int> incompleteDays)
+    {
+        var pages = new List<BoardPage>();
+        var today = LiveBoardMatchDay.GetCalendarUtcBounds(now).Start;
+        foreach (var offset in new[] { 0, -1, 1 })
+        {
+            var date = LiveBoardMatchDay.ToTehran(today).Date.AddDays(offset);
+            var label = offset switch { -1 => "دیروز", 1 => "فردا", _ => "امروز" };
+            var dayMatches = matches.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == date)
+                .OrderByDescending(m => m.Status.IsInProgress())
+                .ThenBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.CompetitionName)
+                .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
+            var title = offset == 0 && dayMatches.Any(m => m.Status.IsInProgress())
+                ? "🟢 <b>بورد زندهٔ فوتبال</b>" : $"⚽ <b>بازی‌های {label}</b>";
+            var heading = $"{title} · ورزش سه\n📅 {ToPersianNumerals(date.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")))}";
+            if (offset == 0)
+                heading += $"\n🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.";
+            if (offset == 0 && lastFetch is { } time)
+                heading += $"\n🕒 آخرین به‌روزرسانی {FormatClock(time)}";
+            if (incompleteDays.Contains(offset))
+                heading += "\n⚠️ اطلاعات این روز ممکن است به‌روز نباشد.";
+            if (dayMatches.Count == 0)
+                heading += incompleteDays.Contains(offset) ? "\nاطلاعات قابل تأیید در دسترس نیست." : "\nبازی‌ای برای این روز ثبت نشده است.";
+            var chunks = new List<List<MatchDto>>();
+            if (dayMatches.Count == 0) chunks.Add([]);
+            else
+            {
+                foreach (var batch in dayMatches.Where(m => m.Status.IsInProgress()).Chunk(3)) Split(batch.ToList());
+                foreach (var batch in dayMatches.Where(m => !m.Status.IsInProgress()).Chunk(20)) Split(batch.ToList());
+            }
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var chunkHeading = heading + $"\nصفحه {ToPersianNumerals((i + 1).ToString())} از {ToPersianNumerals(chunks.Count.ToString())}\n";
+                pages.Add(new BoardPage(offset, RenderBoard(chunkHeading, chunks[i], 3400,
+                    showLiveDetails: true, dayLabel: label)));
+            }
+
+            void Split(List<MatchDto> chunk)
+            {
+                var text = RenderBoard(heading + "\nصفحه ۰۰۰ از ۰۰۰\n", chunk, 3400,
+                    showLiveDetails: true, dayLabel: label);
+                if (chunk.Count > 1 && text.Contains("بازی دیگر در این پیام جا نشد."))
+                {
+                    var middle = chunk.Count / 2;
+                    Split(chunk.Take(middle).ToList());
+                    Split(chunk.Skip(middle).ToList());
+                }
+                else chunks.Add(chunk);
+            }
+        }
+        return pages;
+    }
+
     internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches, bool refreshIncomplete = false)
     {
         var heading = new StringBuilder($"🗓️ <b>بازی‌های دیروز</b>\n{FormatDate(day)}\n");
@@ -54,7 +111,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     }
 
     private static string RenderBoard(string heading, List<MatchDto> matches, int messageLimit,
-        bool showLiveDetails = false)
+        bool showLiveDetails = false, string dayLabel = "امروز")
     {
         var sections = matches.OrderByDescending(match => showLiveDetails && match.Status.IsInProgress())
             .ThenBy(match => match.CompetitionDisplayOrder)
@@ -112,7 +169,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 if (showLiveDetails && liveSection != section.Key.IsLive)
                 {
                     liveSection = section.Key.IsLive;
-                    text.AppendLine(section.Key.IsLive ? "\n🟢 <b>بازی‌های زنده</b>" : "\n📅 <b>برنامهٔ بازی‌های امروز</b>");
+                    text.AppendLine(section.Key.IsLive ? "\n🟢 <b>بازی‌های زنده</b>" : $"\n📅 <b>برنامهٔ بازی‌های {dayLabel}</b>");
                 }
 
                 var name = HtmlEncode(PersianTeamNames.Translate(section.Key.CompetitionName));
@@ -328,7 +385,12 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     private static string CompetitionIcon(string id) => id switch
     {
-        "523" => "🇮🇷",
+        "v3:6" or "523" => "🇮🇷",
+        "v3:3" => "🇬🇧",
+        "v3:2" => "🇪🇸",
+        "v3:4" => "🇮🇹",
+        "v3:1" => "🇩🇪",
+        "v3:5" => "🇫🇷",
         "47" or "132" or "133" => "🇬🇧",
         "87" or "138" => "🇪🇸",
         "55" or "141" => "🇮🇹",

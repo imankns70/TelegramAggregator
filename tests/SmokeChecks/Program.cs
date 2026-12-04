@@ -359,6 +359,8 @@ public class Program
 
         CheckMatchDetailParsing();
         await CheckBoardDayRetrievalAsync();
+        CheckVarzesh3Source();
+
 
         var liveBeforeEvent = new MatchDto
         {
@@ -693,6 +695,59 @@ public class Program
             && board.IndexOf("<b>پرسپولیس</b> · ⚽ ۲۵′ · 🟨 ۶۲′", StringComparison.Ordinal) > row
             && board.IndexOf("<b>سپاهان</b> · 🟥 ۴۰′ · 🔄 ۶۴′", StringComparison.Ordinal) > row,
             "Minute 65 supersedes minute 60 and shows reported cards and substitutions under the match immediately");
+    }
+
+    private static void CheckVarzesh3Source()
+    {
+        // Fixtures use the visible Varzesh3 calendar structure and actual Persian dates.
+        const string calendar = """
+            [
+              {"id":"477534","leagueId":"64","league":"جی لیگ ژاپن - هفته 18","order":21,"date":"1405/09/13","time":"13:00",
+               "home":"اف سی توکیو","away":"کاوازاکی","homeScore":"0","awayScore":"0","status":"41'","url":"/football/match/477534/test"},
+              {"id":"477535","leagueId":"64","league":"جی لیگ ژاپن - هفته 18","order":21,"date":"1405/09/14","time":"07:30",
+               "home":"چیبا","away":"کاشیما آنتلرز","homeScore":"","awayScore":"","status":"","url":"/football/match/477535/test"},
+              {"id":"486217","leagueId":"6","league":"لیگ برتر ایران - هفته 15","order":1,"date":"1405/09/12","time":"16:15",
+               "home":"ذوب آهن","away":"استقلال","homeScore":"1","awayScore":"2","status":"نتیجه نهایی","url":"/football/match/486217/test"}
+            ]
+            """;
+        var matches = Varzesh3LiveBoardService.ParseCalendar(calendar);
+        var live = matches[0];
+        Check(matches.Count == 3 && live.SourceMatchId == "v3:477534" && live.SourceCompetitionId == "v3:64"
+            && live.Status == MatchStatus.Live && live.Minute == 41 && live.HomeScore == 0,
+            "Varzesh3 calendar identifies live matches and uses source-scoped IDs");
+        Check(live.StartUtc == DateTimeOffset.Parse("2026-12-04T09:30:00Z")
+            && matches[1].StartUtc == DateTimeOffset.Parse("2026-12-05T04:00:00Z")
+            && matches[2].Status == MatchStatus.Finished, "Persian calendar dates map to the actual Tehran day");
+        Check(Varzesh3LiveBoardService.ParseStatus("پایان نیمه", true) == MatchStatus.Halftime,
+            "Varzesh3 halftime is not mistaken for full time");
+        const string detail = """
+            {"home":"اف سی توکیو","away":"کاوازاکی","homeScore":"1","awayScore":"0","status":"پایان نیمه","live":true,
+             "hasEvents":true,"events":[
+               {"type":"کارت زرد","side":"home","minute":"6'","player":"اینامورا","otherPlayer":""},
+               {"type":"کارت زرد","side":"away","minute":"25'","player":"تانیگوچی","otherPlayer":""},
+               {"type":"گل به خودی","side":"home","minute":"45+2'","player":"ناگاکورا","otherPlayer":"مارسلو ریان"}],
+             "stats":{"مالکیت توپ":["%50","%50"],"مجموع شوت ها":["7","5"],"شوت در چارچوب":["3","2"],"کرنر":["4","2"]}}
+            """;
+        var current = Varzesh3LiveBoardService.ParseDetail(detail, live);
+        Check(current is { Status: MatchStatus.Halftime, HomeScore: 1, HasDetailedEvents: true }
+            && current.Events.Any(e => e.Type == "goal" && e.Team == live.HomeTeam && e.DisplayMinute == "45+2")
+            && current.Events.Any(e => e.Type == "yellowcard" && e.Team == live.AwayTeam)
+            && current.Statistics?.Possession == new MatchStatistic(50, 50)
+            && current.Statistics.ShotsOnTarget == new MatchStatistic(3, 2), "Varzesh3 details carry events and real stats");
+        var now = DateTimeOffset.Parse("2026-12-04T10:00:00Z");
+        static string PersianDigits(int n) => string.Concat(n.ToString().Select(c => (char)('۰' + c - '0')));
+        var tomorrow = Enumerable.Range(1, 108).Select(i => new MatchDto
+        {
+            SourceMatchId = $"v3:test-{i}", SourceCompetitionId = "v3:3", CompetitionName = "لیگ آزمایشی",
+            HomeTeam = $"تیم میزبان {PersianDigits(i)} الف", AwayTeam = $"تیم مهمان {PersianDigits(i)} ب", Status = MatchStatus.Upcoming,
+            StartUtc = matches[1].StartUtc.AddMinutes(i)
+        }).ToList();
+        var pages = LiveBoardMessageFormatter.FormatSourcePages([current!, matches[2], ..tomorrow], now, now, 10, new HashSet<int>());
+        Check(pages.Any(p => p.DayOffset == -1) && pages.Any(p => p.DayOffset == 0) && pages.Count(p => p.DayOffset == 1) > 1,
+            "Three dates are presented and large schedules are paginated");
+        Check(tomorrow.All(m => pages.Any(p => p.Content.Contains(m.HomeTeam)
+            && p.Content.Contains(m.AwayTeam))) && pages.All(p => p.Content.Length <= 3400)
+            && pages.All(p => !p.Content.Contains("بازی دیگر در این پیام جا نشد")), "All 108 tomorrow fixtures survive pagination");
     }
 
     private static async Task CheckBoardDayRetrievalAsync()
