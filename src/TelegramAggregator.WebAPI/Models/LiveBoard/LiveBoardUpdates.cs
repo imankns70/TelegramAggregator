@@ -86,6 +86,8 @@ internal static class LiveBoardUpdates
         if (current.Status == MatchStatus.Finished)
         {
             current.HasFinalDetails |= previous.HasFinalDetails;
+            current.ArchivedEventsAt ??= previous.ArchivedEventsAt;
+            current.ArchivedStatisticsAt ??= previous.ArchivedStatisticsAt;
         }
         if (current.HasDetailedEvents)
         {

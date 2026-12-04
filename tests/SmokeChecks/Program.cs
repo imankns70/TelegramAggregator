@@ -838,6 +838,29 @@ public class Program
         overdue.Status = MatchStatus.Finished;
         Check(!LiveBoardBackgroundService.NeedsStatusVerification(overdue, recoveryTime),
             "Verified finished matches do not need periodic status reconciliation");
+        var archiveTime = DateTimeOffset.Parse("2026-12-04T16:30:00Z");
+        var archiveMatch = apiPrior.Copy();
+        archiveMatch.Status = MatchStatus.Finished;
+        archiveMatch.StartUtc = archiveTime.AddHours(-2);
+        archiveMatch.HomeScore = 1;
+        archiveMatch.AwayScore = 0;
+        var archiveApi = archiveMatch.Copy();
+        archiveApi.HasDetailedEvents = true;
+        archiveApi.Events = apiMatch!.Events;
+        var archivePage = archiveMatch.Copy();
+        archivePage.Statistics = new MatchStatistics(new(55, 45), new(6, 4), null, null);
+        Check(LiveBoardBackgroundService.NeedsArchiveDetails(archiveMatch, archiveTime)
+            && !LiveBoardBackgroundService.ShouldPollMatch(archiveMatch, archiveTime),
+            "Final matches belong exclusively to the archive lane");
+        var partialArchive = LiveBoardBackgroundService.MergeArchivedDetails(archiveMatch, archiveApi, null, archiveTime);
+        Check(partialArchive.ArchivedEventsAt != null && partialArchive.ArchivedStatisticsAt == null
+            && LiveBoardBackgroundService.NeedsArchiveDetails(partialArchive, archiveTime),
+            "A successful archive source is not discarded when the other source fails");
+        var fullArchive = LiveBoardBackgroundService.MergeArchivedDetails(partialArchive, null, archivePage, archiveTime);
+        var persistedArchive = JsonSerializer.Deserialize<MatchDto>(JsonSerializer.Serialize(fullArchive))!;
+        Check(!LiveBoardBackgroundService.NeedsArchiveDetails(persistedArchive, archiveTime)
+            && persistedArchive.Events.Count > 0 && persistedArchive.Statistics?.Possession == new MatchStatistic(55, 45),
+            "Final archive details and completion markers survive a restart");
         var staleTime = DateTimeOffset.Parse("2026-12-04T16:50:00Z");
         var stalled = live.Copy();
         stalled.LastLiveProgressUtc = staleTime.AddMinutes(-10);

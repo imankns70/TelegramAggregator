@@ -12,6 +12,7 @@ public interface IVarzesh3LiveBoardService
     Task<List<MatchDto>?> GetLiveScoresAsync(CancellationToken ct);
     Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct);
     Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct);
+    Task<MatchDto?> GetArchivedStatisticsAsync(MatchDto match, CancellationToken ct);
     Task RetainLiveTabsAsync(IReadOnlySet<string> ids);
     Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct);
 }
@@ -406,6 +407,30 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         }
         catch (JsonException) { return null; }
         catch (InvalidOperationException) { return null; }
+    }
+
+    // Archive work has its own context and never takes the live-tab lock.
+    public async Task<MatchDto?> GetArchivedStatisticsAsync(MatchDto match, CancellationToken ct)
+    {
+        if (match.Status != MatchStatus.Finished || !match.SourceMatchId.StartsWith("v3:", StringComparison.Ordinal)
+            || !Uri.TryCreate(match.DetailUrl, UriKind.Absolute, out var uri)
+            || !IsMatchUrl(uri, match.SourceMatchId[3..])) return null;
+        await using var context = await playwright.CreateContextAsync(ct).WaitAsync(ct);
+        var page = await context.NewPageAsync().WaitAsync(ct);
+        var response = await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 12000 }).WaitAsync(ct);
+        if (response is { Ok: false }) return null;
+        await page.Locator("h1").WaitForAsync(new() { Timeout = 5000 }).WaitAsync(ct);
+        if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..])) return null;
+        // Allow the match page to hydrate; do not cache an upcoming/live response as final.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var result = ParseDetail(await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct), match);
+            if (result?.Status == MatchStatus.Finished && (result.HasDetailedEvents || result.Statistics != null))
+                return result;
+            if (attempt < 2) await Task.Delay(750, ct);
+            else if (result?.Status == MatchStatus.Finished) return result;
+        }
+        return null;
     }
 
     public async Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct)

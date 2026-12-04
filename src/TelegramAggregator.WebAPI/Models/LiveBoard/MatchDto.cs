@@ -24,6 +24,8 @@ namespace TelegramAggregator.WebAPI.Models.LiveBoard
         public List<MatchEvent> Events { get; set; } = new();
         public bool HasDetailedEvents { get; set; }
         public bool HasFinalDetails { get; set; }
+        public DateTimeOffset? ArchivedEventsAt { get; set; }
+        public DateTimeOffset? ArchivedStatisticsAt { get; set; }
         internal bool DetailRefreshFailed { get; set; }
         public List<MatchEvent> RecentEvents { get; set; } = new();
         public DateTimeOffset? RecentEventsUntil { get; set; }

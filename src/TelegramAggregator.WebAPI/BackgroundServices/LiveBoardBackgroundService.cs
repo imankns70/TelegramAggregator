@@ -30,6 +30,10 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<string, DateTimeOffset> _eventApiSuccess = new();
     private Task? _tabCleanupTask;
     private Task? _publishTask;
+    private Task<ArchiveSnapshot>? _archiveTask;
+    private DateTimeOffset _archiveNextAllowed;
+    private readonly Dictionary<string, DateTimeOffset> _archiveRetryAt = new();
+    private readonly HashSet<DateOnly> _archiveDirtyDates = new();
     private Task<DaySnapshot?>? _liveScoresTask;
     private readonly Dictionary<DateOnly, Task<DaySnapshot?>> _verificationTasks = new();
     private readonly Dictionary<DateOnly, DateTimeOffset> _verificationDue = new();
@@ -67,13 +71,14 @@ public class LiveBoardBackgroundService(
             var delay = HasLiveWork(now) ? liveInterval - (now - started)
                 : TimeSpan.FromMinutes(Math.Max(1, settings.OfflineRefreshMinutes));
             if (AllMatches(now).Any(m => NeedsStatusVerification(m, now)) && delay > TimeSpan.FromSeconds(60)) delay = TimeSpan.FromSeconds(60);
+            if (AllMatches(now).Any(m => NeedsArchiveDetails(m, now)) && delay > TimeSpan.FromSeconds(30)) delay = TimeSpan.FromSeconds(30);
             var nextKickoff = AllMatches(now).Where(m => m.Status == MatchStatus.Upcoming && m.StartUtc > now)
                 .Select(m => (TimeSpan?)(m.StartUtc - now)).Min();
             if (nextKickoff is { } next && next < delay) delay = next;
             var nextRefresh = _nextRefresh.Values.Where(t => t > now)
                 .Select(t => (TimeSpan?)(t - now)).Min();
             if (nextRefresh is { } refreshDelay && refreshDelay < delay) delay = refreshDelay;
-            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0) && delay > TimeSpan.FromSeconds(1))
+            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0 || _archiveTask != null) && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
             if (HasLiveWork(now) && _liveScoresTask == null)
@@ -404,8 +409,53 @@ public class LiveBoardBackgroundService(
         if (_tabCleanupTask == null || _tabCleanupTask.IsCompleted)
             _tabCleanupTask = CleanupTabsAsync(scraper, candidates.Select(m => m.SourceMatchId).Concat(_statisticsTasks.Keys).ToHashSet());
 
+        // Historical details are independent of live score and live detail tasks.
+        // Consume one completed archive result, then start at most one new archive job.
+        if (_archiveTask is { IsCompleted: true } archiveTask)
+        {
+            _archiveTask = null;
+            var archived = await archiveTask;
+            if (_days.TryGetValue(archived.Date, out var saved))
+            {
+                var old = saved.Matches.FirstOrDefault(m => m.SourceMatchId == archived.MatchId);
+                if (old?.Status == MatchStatus.Finished)
+                {
+                    var merged = MergeArchivedDetails(old, archived.Api, archived.Page, archived.FetchedAt);
+                    if (merged.ArchivedEventsAt != old.ArchivedEventsAt || merged.ArchivedStatisticsAt != old.ArchivedStatisticsAt)
+                    {
+                        _days[archived.Date] = new DaySnapshot(saved.FetchedAt,
+                            saved.Matches.Select(m => m.SourceMatchId == archived.MatchId ? merged : m).ToList());
+                        _archiveDirtyDates.Add(archived.Date);
+                    }
+                    if (NeedsArchiveDetails(merged, now))
+                        _archiveRetryAt[archived.MatchId] = now.AddMinutes(10);
+                    else
+                        _archiveRetryAt.Remove(archived.MatchId);
+                }
+            }
+        }
+        foreach (var date in _archiveDirtyDates.Where(date => !_days.ContainsKey(date)).ToList()) _archiveDirtyDates.Remove(date);
+        changed.UnionWith(_archiveDirtyDates);
+        if (_archiveTask == null && now >= _archiveNextAllowed)
+        {
+            var next = AllMatches(now).Where(m => NeedsArchiveDetails(m, now)
+                    && !_detailTasks.ContainsKey(m.SourceMatchId) && !_statisticsTasks.ContainsKey(m.SourceMatchId)
+                    && _archiveRetryAt.GetValueOrDefault(m.SourceMatchId) <= now)
+                .OrderByDescending(m => m.StartUtc).FirstOrDefault();
+            if (next != null)
+            {
+                _archiveNextAllowed = now.AddSeconds(60);
+                _archiveTask = FetchArchiveAsync(next.Copy(), ct);
+            }
+        }
+        foreach (var id in _archiveRetryAt.Keys.Where(id => !AllMatches(now).Any(m => m.SourceMatchId == id)).ToList())
+            _archiveRetryAt.Remove(id);
+
         foreach (var date in changed)
+        {
             await repo.SetStateAsync(SnapshotKey(date), JsonSerializer.Serialize(_days[date]), ct);
+            _archiveDirtyDates.Remove(date);
+        }
 
         if (ToDate(DateTimeOffset.UtcNow) != today) return;
         var matchesToShow = AllMatches(now).Select(m =>
@@ -464,6 +514,65 @@ public class LiveBoardBackgroundService(
             logger.LogWarning(ex, "Could not read Varzesh3 calendar for {Date}.", date);
             return null;
         }
+    }
+
+    internal static bool NeedsArchiveDetails(MatchDto match, DateTimeOffset now) =>
+        match.Status == MatchStatus.Finished && ToDate(match.StartUtc) >= ToDate(now).AddDays(-1)
+        && ToDate(match.StartUtc) <= ToDate(now)
+        && (match.ArchivedEventsAt == null || match.ArchivedStatisticsAt == null);
+
+    internal static MatchDto MergeArchivedDetails(MatchDto prior, MatchDto? api, MatchDto? page, DateTimeOffset fetchedAt)
+    {
+        var merged = prior.Copy();
+        if (prior.Status != MatchStatus.Finished) return merged;
+        bool Valid(MatchDto? match) => match?.Status == MatchStatus.Finished && match.SourceMatchId == prior.SourceMatchId
+            && match.StartUtc == prior.StartUtc && match.HomeScore == prior.HomeScore && match.AwayScore == prior.AwayScore;
+        if (prior.ArchivedEventsAt == null && Valid(api))
+        {
+            if (api!.HasDetailedEvents)
+            {
+                merged.Events = LiveBoardUpdates.MergeSupplementaryEvents(api.Events, prior.Events, prior.ArchivedStatisticsAt != null);
+                merged.HasDetailedEvents = true;
+            }
+            merged.ArchivedEventsAt = fetchedAt;
+        }
+        if (prior.ArchivedStatisticsAt == null && Valid(page))
+        {
+            if (page!.HasDetailedEvents)
+            {
+                merged.Events = LiveBoardUpdates.MergeSupplementaryEvents(merged.Events, page.Events, true);
+                merged.HasDetailedEvents = true;
+            }
+            merged.Statistics = page.Statistics ?? merged.Statistics;
+            merged.ArchivedStatisticsAt = fetchedAt;
+        }
+        merged.HasFinalDetails |= merged.ArchivedEventsAt != null && merged.ArchivedStatisticsAt != null;
+        return merged;
+    }
+
+    private async Task<ArchiveSnapshot> FetchArchiveAsync(MatchDto match, CancellationToken ct)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var scraper = scope.ServiceProvider.GetRequiredService<IVarzesh3LiveBoardService>();
+        async Task<MatchDto?> Read(Func<CancellationToken, Task<MatchDto?>> read, string source)
+        {
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                budget.CancelAfter(TimeSpan.FromSeconds(25));
+                return await read(budget.Token).WaitAsync(budget.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Archive {Source} fetch failed for {MatchId}.", source, match.SourceMatchId);
+                return null;
+            }
+        }
+        var api = match.ArchivedEventsAt == null
+            ? await Read(token => scraper.GetDetailAsync(match, token), "events") : null;
+        var page = match.ArchivedStatisticsAt == null
+            ? await Read(token => scraper.GetArchivedStatisticsAsync(match, token), "statistics") : null;
+        return new ArchiveSnapshot(match.SourceMatchId, ToDate(match.StartUtc), api, page, DateTimeOffset.UtcNow);
     }
 
     private async Task<DetailSnapshot> FetchDetailAsync(MatchDto match, int refreshSeconds, CancellationToken ct)
@@ -717,5 +826,6 @@ public class LiveBoardBackgroundService(
     private static string MessageKey(long channelId) => $"messageId:{channelId}";
 
     private sealed record DaySnapshot(DateTimeOffset FetchedAt, List<MatchDto> Matches);
+    private sealed record ArchiveSnapshot(string MatchId, DateOnly Date, MatchDto? Api, MatchDto? Page, DateTimeOffset FetchedAt);
     private sealed record DetailSnapshot(MatchDto? Match, DateTimeOffset FetchedAt);
 }
