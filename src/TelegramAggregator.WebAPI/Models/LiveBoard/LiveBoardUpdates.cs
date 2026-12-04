@@ -83,6 +83,12 @@ internal static class LiveBoardUpdates
             return;
 
         current.Statistics ??= previous.Statistics;
+        if (current.Status == MatchStatus.Finished)
+        {
+            current.FinalEventsFetchedAt ??= previous.FinalEventsFetchedAt;
+            current.FinalStatisticsFetchedAt ??= previous.FinalStatisticsFetchedAt;
+            current.HasFinalDetails |= previous.HasFinalDetails;
+        }
         if (current.HasDetailedEvents)
         {
             // Retain names/assists supplied by the other source, not stale or removed events.

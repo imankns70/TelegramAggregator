@@ -52,15 +52,17 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
         // Prefer full details; if an exceptionally large calendar approaches Telegram's
         // rich-message limits, compact the live statistics before removing any fixture.
-        foreach (var (events, stats, highlights, keyEventsOnly, compactGroups) in new[]
+        foreach (var (events, stats, highlights, keyEventsOnly, compactGroups, finalMode) in new[]
         {
-            (true, true, true, false, false),
-            (true, false, true, false, false),
-            (true, false, false, true, false),
-            (false, false, false, false, true)
+            (true, true, true, false, false, 2),
+            (true, true, true, false, false, 1),
+            (true, false, true, false, false, 1),
+            (true, false, false, true, false, 1),
+            (true, false, false, true, false, 0),
+            (false, false, false, false, true, 0)
         })
         {
-            var html = Render(events, stats, highlights, keyEventsOnly, compactGroups);
+            var html = Render(events, stats, highlights, keyEventsOnly, compactGroups, finalMode);
             if (Encoding.UTF8.GetByteCount(html) <= RichMessageTextLimit
                 && CountRichBlocks(html) <= RichMessageBlockLimit)
                 return html;
@@ -70,7 +72,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         // exceeds Telegram's limits. The worker retains the last valid pinned board.
         throw new InvalidOperationException("The football calendar exceeds Telegram's single rich-message limits.");
 
-        string Render(bool events, bool stats, bool highlights, bool keyEventsOnly, bool compactGroups)
+        string Render(bool events, bool stats, bool highlights, bool keyEventsOnly, bool compactGroups, int finalMode)
         {
             var html = new StringBuilder();
             var title = live.Count > 0 ? "🟢 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
@@ -87,8 +89,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 {
                     html.AppendLine($"<p>{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b></p>");
                     foreach (var match in group)
-                        html.AppendLine(FormatLiveMatch(match, events, stats, highlights, keyEventsOnly)
-                            .ReplaceLineEndings("\n").Replace("\n", "<br>"));
+                        html.AppendLine(FormatMatchDisclosure(match, events, stats, highlights, keyEventsOnly));
                 }
             }
 
@@ -121,22 +122,52 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 }
                 else
                 {
-                    if (compactGroups) html.Append("<p>");
                     foreach (var group in dayMatches.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))
                     {
-                        if (!compactGroups) html.Append("<p>");
-                        html.Append($"{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b>");
+                        html.AppendLine($"<p>{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b></p>");
+                        var lines = new List<string>();
+                        void FlushLines()
+                        {
+                            if (lines.Count == 0) return;
+                            html.AppendLine("<p>" + string.Join("<br>", lines) + "</p>");
+                            lines.Clear();
+                        }
                         foreach (var match in group)
-                            html.Append("<br>").Append(FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now)));
-                        if (!compactGroups) html.AppendLine("</p>");
-                        else html.Append("<br><br>");
+                        {
+                            if (offset <= 0 && match.Status == MatchStatus.Finished && !compactGroups)
+                            {
+                                FlushLines();
+                                html.AppendLine(FormatMatchDisclosure(match, finalMode > 0, finalMode == 2, false, finalMode == 1));
+                            }
+                            else
+                                lines.Add(FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now)));
+                        }
+                        FlushLines();
                     }
-                    if (compactGroups) html.AppendLine("</p>");
                 }
 
                 if (collapse) html.AppendLine("</details>");
             }
         }
+    }
+
+    private static string FormatMatchDisclosure(MatchDto match, bool withEvents, bool withStatistics,
+        bool withHighlights, bool keyEventsOnly)
+    {
+        var summary = FormatMatchLine(match);
+        var details = new StringBuilder();
+        var home = HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
+        var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
+        if (withHighlights && match.RecentEvents.Count > 0)
+            AppendHighlights(details, match, withEvents, keyEventsOnly);
+        if (withEvents)
+            AppendEvents(details, match, home, keyEventsOnly, withHighlights);
+        if (withStatistics && match.Statistics is { } stats)
+            AppendStatistics(details, stats, home, away);
+        var body = details.ToString().TrimEnd();
+        if (body.Length == 0)
+            body = !withEvents && !withStatistics ? "جزئیات در نسخهٔ فشرده نمایش داده نمی‌شود." : "جزئیات قابل نمایش هنوز در دسترس نیست.";
+        return $"<details><summary>{(match.Status.IsInProgress() ? "⏱️ " : "🏁 ")}{summary}</summary><blockquote>{body.ReplaceLineEndings("\n").Replace("\n", "<br>")}</blockquote></details>";
     }
 
     private static string DayDate(DateTime localDate) =>

@@ -30,6 +30,8 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<string, DateTimeOffset> _eventApiSuccess = new();
     private Task? _tabCleanupTask;
     private Task? _publishTask;
+    private DateTimeOffset _nextFinalEventFetch;
+    private DateTimeOffset _nextFinalStatsFetch;
     private Task<DaySnapshot?>? _liveScoresTask;
     private DateTimeOffset _liveScoresAttempted;
     private DateTimeOffset? _lastSuccessfulDataFetch;
@@ -64,6 +66,8 @@ public class LiveBoardBackgroundService(
             var liveInterval = TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds));
             var delay = HasLiveWork(now) ? liveInterval - (now - started)
                 : TimeSpan.FromMinutes(Math.Max(1, settings.OfflineRefreshMinutes));
+            if (AllMatches(now).Any(m => m.Status == MatchStatus.Finished && (m.FinalEventsFetchedAt == null || m.FinalStatisticsFetchedAt == null)) && delay > liveInterval)
+                delay = liveInterval;
             var nextKickoff = AllMatches(now).Where(m => m.Status == MatchStatus.Upcoming && m.StartUtc > now)
                 .Select(m => (TimeSpan?)(m.StartUtc - now)).Min();
             if (nextKickoff is { } next && next < delay) delay = next;
@@ -256,11 +260,13 @@ public class LiveBoardBackgroundService(
                 if (update.HasDetailedEvents && result.Match.HasDetailedEvents &&
                     result.Match.HomeScore == update.HomeScore && result.Match.AwayScore == update.AwayScore)
                     _eventApiSuccess[id] = result.FetchedAt;
+                if (update.Status == MatchStatus.Finished && result.Match.Status == MatchStatus.Finished)
+                    update.FinalEventsFetchedAt = result.FetchedAt;
                 LiveBoardUpdates.ObserveLiveProgress(update, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(update, prior);
                 LiveBoardUpdates.UpdateHighlights(update, prior, result.FetchedAt);
                 detailed[id] = update;
-                if (update.Status.IsInProgress() || prior.Status.IsInProgress() || update.Status == MatchStatus.Finished)
+                if (update.Status.IsInProgress() || prior.Status.IsInProgress())
                     RecordSuccessfulFetch(result.FetchedAt);
             }
             else if (prior.Status.IsInProgress() && (!_apiSuccess.TryGetValue(id, out var recent) || now - recent >= interval + interval))
@@ -289,7 +295,7 @@ public class LiveBoardBackgroundService(
                 LiveBoardUpdates.ObserveLiveProgress(merged, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(merged, prior);
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
-                RecordSuccessfulFetch(result.FetchedAt);
+                if (prior.Status.IsInProgress() || merged.Status.IsInProgress()) RecordSuccessfulFetch(result.FetchedAt);
             }
             else if (pageMatch.HasDetailedEvents && pageMatch.HomeScore == prior.HomeScore && pageMatch.AwayScore == prior.AwayScore)
             {
@@ -302,6 +308,8 @@ public class LiveBoardBackgroundService(
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
             }
             merged.Statistics = pageMatch.Statistics ?? prior.Statistics;
+            if (merged.Status == MatchStatus.Finished && pageMatch.Status == MatchStatus.Finished)
+                merged.FinalStatisticsFetchedAt = result.FetchedAt;
             detailed[id] = merged;
         }
         foreach (var date in _days.Keys.ToList())
@@ -318,15 +326,22 @@ public class LiveBoardBackgroundService(
         var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
         var candidates = AllMatches(now).Where(m => ShouldPollMatch(m, now))
             .OrderBy(m => _detailAttempted.GetValueOrDefault(m.SourceMatchId)).ToList();
-        var activeDetailIds = candidates.Select(m => m.SourceMatchId).ToHashSet();
+        var finals = AllMatches(now).Where(m => m.Status == MatchStatus.Finished && ToDate(m.StartUtc) <= today)
+            .OrderByDescending(m => m.StartUtc).ToList();
+        var finalEvents = finals.Where(m => m.FinalEventsFetchedAt == null).ToList();
+        var finalStats = finals.Where(m => m.FinalStatisticsFetchedAt == null).ToList();
+        var activeDetailIds = candidates.Select(m => m.SourceMatchId)
+            .Concat(finalEvents.Select(m => m.SourceMatchId)).Concat(finalStats.Select(m => m.SourceMatchId)).ToHashSet();
         foreach (var id in _detailAttempted.Keys.Where(id => !activeDetailIds.Contains(id) && !_detailTasks.ContainsKey(id)).ToList())
             _detailAttempted.Remove(id);
-        foreach (var match in candidates)
+        foreach (var match in candidates.Concat(finalEvents))
         {
             if (_detailTasks.Count >= 4) break;
+            if (match.Status == MatchStatus.Finished && (now < _nextFinalEventFetch || _detailTasks.Keys.Any(id => finals.Any(m => m.SourceMatchId == id)))) continue;
             if (_detailTasks.ContainsKey(match.SourceMatchId)) continue;
-            if (_detailAttempted.TryGetValue(match.SourceMatchId, out var lastAttempt) && now - lastAttempt < detailInterval)
+            if (_detailAttempted.TryGetValue(match.SourceMatchId, out var lastAttempt) && now - lastAttempt < (match.Status == MatchStatus.Finished ? TimeSpan.FromMinutes(10) : detailInterval))
                 continue;
+            if (match.Status == MatchStatus.Finished) _nextFinalEventFetch = now.AddSeconds(Math.Max(30, settings.LiveRefreshSeconds));
             _detailAttempted[match.SourceMatchId] = now;
             _detailTasks[match.SourceMatchId] = FetchDetailAsync(match, settings.LiveRefreshSeconds, ct);
         }
@@ -335,11 +350,13 @@ public class LiveBoardBackgroundService(
             _statisticsAttempted.Remove(id);
         foreach (var id in _apiSuccess.Keys.Where(id => !activeDetailIds.Contains(id)).ToList())
             _apiSuccess.Remove(id);
-        foreach (var match in candidates.OrderBy(m => _statisticsAttempted.GetValueOrDefault(m.SourceMatchId)))
+        foreach (var match in candidates.OrderBy(m => _statisticsAttempted.GetValueOrDefault(m.SourceMatchId)).Concat(finalStats))
         {
             if (_statisticsTasks.Count >= 4) break;
+            if (match.Status == MatchStatus.Finished && (now < _nextFinalStatsFetch || _statisticsTasks.Keys.Any(id => finals.Any(m => m.SourceMatchId == id)))) continue;
             if (_statisticsTasks.ContainsKey(match.SourceMatchId)) continue;
-            if (_statisticsAttempted.TryGetValue(match.SourceMatchId, out var attempt) && now - attempt < interval) continue;
+            if (_statisticsAttempted.TryGetValue(match.SourceMatchId, out var attempt) && now - attempt < (match.Status == MatchStatus.Finished ? TimeSpan.FromMinutes(10) : interval)) continue;
+            if (match.Status == MatchStatus.Finished) _nextFinalStatsFetch = now.AddSeconds(Math.Max(20, settings.LiveRefreshSeconds));
             _statisticsAttempted[match.SourceMatchId] = now;
             _statisticsTasks[match.SourceMatchId] = FetchStatisticsAsync(scraper, match, ct);
         }
@@ -347,7 +364,7 @@ public class LiveBoardBackgroundService(
             _eventApiSuccess.Remove(id);
         // Browser cleanup also runs independently: no Playwright await on the publishing path.
         if (_tabCleanupTask == null || _tabCleanupTask.IsCompleted)
-            _tabCleanupTask = CleanupTabsAsync(scraper, activeDetailIds.Concat(_statisticsTasks.Keys).ToHashSet());
+            _tabCleanupTask = CleanupTabsAsync(scraper, candidates.Select(m => m.SourceMatchId).Concat(_statisticsTasks.Keys).ToHashSet());
 
         foreach (var date in changed)
             await repo.SetStateAsync(SnapshotKey(date), JsonSerializer.Serialize(_days[date]), ct);
