@@ -95,13 +95,13 @@ public class Program
             new News { Id = 3, Score = 1, PubDate = rankingTime, NewsStatusId = StatusEnumeration.InQueue.Id },
             new News { Id = 4, Score = 200, PubDate = rankingTime, NewsStatusId = StatusEnumeration.Sent.Id },
             new News { Id = 5, Score = null, PubDate = rankingTime, NewsStatusId = StatusEnumeration.InQueue.Id },
-            new News { Id = 6, Score = 200, PubDate = rankingTime.AddHours(-3).AddSeconds(-1),
+            new News { Id = 6, Score = 200, PubDate = rankingTime.AddHours(-4).AddSeconds(-1),
                 NewsStatusId = StatusEnumeration.InQueue.Id }
         }.AsQueryable();
         Check(NewsQueueOrder.ByPriority(queue, rankingTime).First().Id == 2,
             "The highest fresh queued score wins even when it is only 50");
         Check(!NewsQueueOrder.ByPriority(queue, rankingTime).Any(n => n.Id == 6),
-            "An article over three hours old is excluded even with score 200");
+            "An article over four hours old is excluded even with score 200");
         Check(NewsQueueOrder.ByPriority(queue.Where(n => n.Id != 2 && n.Id != 1), rankingTime).First().Id == 3,
             "A score of one outranks an unscored legacy item");
         Check(NewsQueueOrder.ByPriority(queue.Where(n => n.Id == 3), rankingTime).First().Id == 3,
@@ -198,15 +198,17 @@ public class Program
         var sendTime = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
         var queuedNews = new News
         {
-            PubDate = sendTime.AddHours(-3),
+            PubDate = sendTime.AddHours(-4),
             InsertDate = sendTime.AddMinutes(-5),
             Score = 500
         };
-        Check(queuedNews.CanPublishAt(sendTime), "A news item exactly three hours old can be sent");
-        Check(!queuedNews.CanPublishAt(sendTime.AddSeconds(1)), "A news item three hours and one second old cannot be sent");
+        Check(queuedNews.CanPublishAt(sendTime), "A news item exactly four hours old can be sent");
+        Check(NewsQueueOrder.ByPriority(queue.Append(new News { Id = 7, Score = 300, PubDate = rankingTime.AddMinutes(-210), NewsStatusId = StatusEnumeration.InQueue.Id }).AsQueryable(), rankingTime).First().Id == 7,
+            "A three-and-a-half-hour-old queued article remains eligible");
+        Check(!queuedNews.CanPublishAt(sendTime.AddSeconds(1)), "A news item four hours and one second old cannot be sent");
         queuedNews.InsertDate = sendTime.AddDays(-1);
         queuedNews.PubDate = sendTime.AddMinutes(-58);
-        Check(queuedNews.CanPublishAt(sendTime), "Only publication time determines the three-hour limit");
+        Check(queuedNews.CanPublishAt(sendTime), "Only publication time determines the four-hour limit");
 
         var article = new News
         {

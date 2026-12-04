@@ -2,7 +2,7 @@
 {
     public class News
     {
-        private static readonly TimeSpan PublicationWindow = TimeSpan.FromHours(3);
+        private static readonly TimeSpan PublicationWindow = TimeSpan.FromHours(4);
 
         public long Id { get; set; } 
         public int? Score { get; set; }
