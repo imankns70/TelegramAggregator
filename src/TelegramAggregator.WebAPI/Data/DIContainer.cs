@@ -15,7 +15,7 @@ namespace TelegramAggregator.WebAPI.Data
                 {
                     AutomaticDecompression = System.Net.DecompressionMethods.All
                 });
-            services.AddScoped<IVarzesh3LiveBoardService, Varzesh3LiveBoardService>();
+            services.AddSingleton<IVarzesh3LiveBoardService, Varzesh3LiveBoardService>();
             services.AddScoped<ILiveBoardMessageFormatter, LiveBoardMessageFormatter>();
             return services;
         }

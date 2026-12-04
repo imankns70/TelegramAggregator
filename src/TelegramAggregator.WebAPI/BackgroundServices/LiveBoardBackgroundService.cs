@@ -24,6 +24,13 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<DateOnly, DateTimeOffset> _nextRefresh = new();
     private readonly Dictionary<DateOnly, Task<DaySnapshot?>> _calendarTasks = new();
     private readonly Dictionary<string, Task<DetailSnapshot>> _detailTasks = new();
+    private readonly Dictionary<string, Task<DetailSnapshot>> _statisticsTasks = new();
+    private readonly Dictionary<string, DateTimeOffset> _statisticsAttempted = new();
+    private readonly Dictionary<string, DateTimeOffset> _apiSuccess = new();
+    private readonly Dictionary<string, DateTimeOffset> _eventApiSuccess = new();
+    private Task? _tabCleanupTask;
+    private Task<DaySnapshot?>? _liveScoresTask;
+    private DateTimeOffset _liveScoresAttempted;
     private DateTimeOffset? _lastSuccessfulDataFetch;
     private DateOnly _lastCycleDay;
     private readonly HashSet<DateOnly> _failedDays = new();
@@ -62,7 +69,7 @@ public class LiveBoardBackgroundService(
             var nextRefresh = _nextRefresh.Values.Where(t => t > now)
                 .Select(t => (TimeSpan?)(t - now)).Min();
             if (nextRefresh is { } refreshDelay && refreshDelay < delay) delay = refreshDelay;
-            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0) && delay > TimeSpan.FromSeconds(1))
+            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null) && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
             var nextDetail = AllMatches(now).Where(m => ShouldPollMatch(m, now) && !_detailTasks.ContainsKey(m.SourceMatchId))
@@ -84,6 +91,7 @@ public class LiveBoardBackgroundService(
         {
             _lastCycleDay = today;
             _lastSuccessfulDataFetch = null;
+            _liveScoresAttempted = default;
             _nextRefresh.Clear(); // each calendar is fetched once again on a new Tehran day
         }
         var desired = new[] { -1, 0, 1 }.Select(offset => (Offset: offset, Date: today.AddDays(offset))).ToList();
@@ -161,6 +169,45 @@ public class LiveBoardBackgroundService(
         }
         if (ToDate(DateTimeOffset.UtcNow) != today) return;
 
+        var scraper = scope.ServiceProvider.GetRequiredService<IVarzesh3LiveBoardService>();
+        var interval = TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds));
+        if (_liveScoresTask is { IsCompleted: true } scoreTask)
+        {
+            _liveScoresTask = null;
+            var scores = await scoreTask;
+            if (scores != null && ToDate(scores.FetchedAt) == today)
+            {
+                var byId = scores.Matches.ToDictionary(m => m.SourceMatchId);
+                foreach (var date in _days.Keys.ToList())
+                {
+                    var snapshot = _days[date];
+                    var updated = false;
+                    var merged = snapshot.Matches.Select(prior =>
+                    {
+                        if (!ShouldPollMatch(prior, now) || !byId.TryGetValue(prior.SourceMatchId, out var fresh)
+                            || fresh.StartUtc != prior.StartUtc || fresh.Status == MatchStatus.Unknown
+                            || LiveBoardUpdates.IsEarlierMatchState(fresh, prior)) return prior;
+                        LiveBoardUpdates.PreserveMatchDetails(fresh, prior);
+                        LiveBoardUpdates.UpdateHighlights(fresh, prior, scores.FetchedAt);
+                        RecordSuccessfulFetch(scores.FetchedAt);
+                        _apiSuccess[prior.SourceMatchId] = scores.FetchedAt;
+                        updated = true;
+                        return fresh;
+                    }).ToList();
+                    if (updated)
+                    {
+                        _days[date] = new DaySnapshot(snapshot.FetchedAt, merged);
+                        changed.Add(date);
+                    }
+                }
+            }
+        }
+        if (_liveScoresTask == null && HasLiveWork(now) && now - _liveScoresAttempted >= interval)
+        {
+            _liveScoresAttempted = now;
+            _liveScoresTask = FetchLiveScoresAsync(scraper, ct);
+        }
+
         // Detail requests are independent of the daily calendars and of each
         // other. Even a slow detail page never blocks publication of fresh results.
         var current = AllMatches(now).ToDictionary(m => m.SourceMatchId);
@@ -174,18 +221,63 @@ public class LiveBoardBackgroundService(
                 && !LiveBoardUpdates.IsEarlierMatchState(update, prior)
                 && !(update.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown))
             {
+                if (_apiSuccess.TryGetValue(id, out var scoreAt) && now - scoreAt < interval + interval)
+                {
+                    // The aggregate score feed owns the fast scoreboard; details only enrich it.
+                    var enriched = prior.Copy();
+                    if (update.HasDetailedEvents && update.HomeScore == prior.HomeScore && update.AwayScore == prior.AwayScore)
+                    {
+                        enriched.Events = prior.Events.Where(e => e.Type == "status")
+                            .Concat(update.Events.Where(e => e.Type != "status")).ToList();
+                        enriched.HasDetailedEvents = true;
+                        enriched.HasFinalDetails = prior.Status == MatchStatus.Finished && update.HasFinalDetails;
+                    }
+                    update = enriched;
+                }
+                if (update.HasDetailedEvents && result.Match.HasDetailedEvents &&
+                    result.Match.HomeScore == update.HomeScore && result.Match.AwayScore == update.AwayScore)
+                    _eventApiSuccess[id] = result.FetchedAt;
                 LiveBoardUpdates.PreserveMatchDetails(update, prior);
                 LiveBoardUpdates.UpdateHighlights(update, prior, result.FetchedAt);
                 detailed[id] = update;
                 if (update.Status.IsInProgress() || prior.Status.IsInProgress() || update.Status == MatchStatus.Finished)
                     RecordSuccessfulFetch(result.FetchedAt);
             }
-            else if (prior.Status.IsInProgress())
+            else if (prior.Status.IsInProgress() && (!_apiSuccess.TryGetValue(id, out var recent) || now - recent >= interval + interval))
             {
                 var copy = prior.Copy();
                 copy.DetailRefreshFailed = true;
                 detailed[id] = copy;
             }
+        }
+        // Browser observations never delay or overwrite a fresh API score.
+        foreach (var (id, task) in _statisticsTasks.Where(x => x.Value.IsCompleted).ToList())
+        {
+            _statisticsTasks.Remove(id);
+            var result = await task;
+            if (!current.TryGetValue(id, out var original) || result.Match is not { } pageMatch) continue;
+            var prior = detailed.GetValueOrDefault(id, original);
+            if (pageMatch.StartUtc != prior.StartUtc) continue;
+            var apiFresh = _apiSuccess.TryGetValue(id, out var apiAt) && now - apiAt < interval + interval;
+            var merged = prior.Copy();
+            if (!apiFresh && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior) && pageMatch.Status != MatchStatus.Unknown)
+            {
+                merged = pageMatch;
+                LiveBoardUpdates.PreserveMatchDetails(merged, prior);
+                LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
+                RecordSuccessfulFetch(result.FetchedAt);
+            }
+            else if ((!_eventApiSuccess.TryGetValue(id, out var eventAt) || now - eventAt >= interval + interval)
+                && pageMatch.HasDetailedEvents && pageMatch.HomeScore == prior.HomeScore && pageMatch.AwayScore == prior.AwayScore
+                && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior))
+            {
+                merged.Events = prior.Events.Where(e => e.Type == "status")
+                    .Concat(pageMatch.Events.Where(e => e.Type != "status")).ToList();
+                merged.HasDetailedEvents = true;
+                LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
+            }
+            merged.Statistics = pageMatch.Statistics ?? prior.Statistics;
+            detailed[id] = merged;
         }
         foreach (var date in _days.Keys.ToList())
         {
@@ -213,6 +305,24 @@ public class LiveBoardBackgroundService(
             _detailAttempted[match.SourceMatchId] = now;
             _detailTasks[match.SourceMatchId] = FetchDetailAsync(match, settings.LiveRefreshSeconds, ct);
         }
+
+        foreach (var id in _statisticsAttempted.Keys.Where(id => !activeDetailIds.Contains(id) && !_statisticsTasks.ContainsKey(id)).ToList())
+            _statisticsAttempted.Remove(id);
+        foreach (var id in _apiSuccess.Keys.Where(id => !activeDetailIds.Contains(id)).ToList())
+            _apiSuccess.Remove(id);
+        foreach (var match in candidates.OrderBy(m => _statisticsAttempted.GetValueOrDefault(m.SourceMatchId)))
+        {
+            if (_statisticsTasks.Count >= 4) break;
+            if (_statisticsTasks.ContainsKey(match.SourceMatchId)) continue;
+            if (_statisticsAttempted.TryGetValue(match.SourceMatchId, out var attempt) && now - attempt < detailInterval) continue;
+            _statisticsAttempted[match.SourceMatchId] = now;
+            _statisticsTasks[match.SourceMatchId] = FetchStatisticsAsync(scraper, match, ct);
+        }
+        foreach (var id in _eventApiSuccess.Keys.Where(id => !activeDetailIds.Contains(id)).ToList())
+            _eventApiSuccess.Remove(id);
+        // Browser cleanup also runs independently: no Playwright await on the publishing path.
+        if (_tabCleanupTask == null || _tabCleanupTask.IsCompleted)
+            _tabCleanupTask = CleanupTabsAsync(scraper, activeDetailIds.Concat(_statisticsTasks.Keys).ToHashSet());
 
         foreach (var date in changed)
             await repo.SetStateAsync(SnapshotKey(date), JsonSerializer.Serialize(_days[date]), ct);
@@ -287,6 +397,42 @@ public class LiveBoardBackgroundService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Could not refresh Varzesh3 match {MatchId}.", match.SourceMatchId);
+            return new DetailSnapshot(null, DateTimeOffset.UtcNow);
+        }
+    }
+
+    private async Task CleanupTabsAsync(IVarzesh3LiveBoardService scraper, IReadOnlySet<string> ids)
+    {
+        try { await scraper.RetainLiveTabsAsync(ids); }
+        catch (Exception ex) { logger.LogDebug(ex, "Could not retire inactive match tabs."); }
+    }
+
+    private async Task<DaySnapshot?> FetchLiveScoresAsync(IVarzesh3LiveBoardService scraper, CancellationToken ct)
+    {
+        try
+        {
+            var data = await scraper.GetLiveScoresAsync(ct);
+            return data == null ? null : new DaySnapshot(DateTimeOffset.UtcNow, data);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Live score API refresh failed.");
+            return null;
+        }
+    }
+
+    private async Task<DetailSnapshot> FetchStatisticsAsync(IVarzesh3LiveBoardService scraper, MatchDto match, CancellationToken ct)
+    {
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(15));
+            return new DetailSnapshot(await scraper.GetStatisticsAsync(match, budget.Token), DateTimeOffset.UtcNow);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return new DetailSnapshot(null, DateTimeOffset.UtcNow); }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Could not read supplementary statistics for {MatchId}.", match.SourceMatchId);
             return new DetailSnapshot(null, DateTimeOffset.UtcNow);
         }
     }

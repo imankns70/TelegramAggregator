@@ -9,12 +9,19 @@ namespace TelegramAggregator.WebAPI.Services.LiveBoard;
 public interface IVarzesh3LiveBoardService
 {
     Task<List<MatchDto>> GetDayAsync(int offset, CancellationToken ct);
+    Task<List<MatchDto>?> GetLiveScoresAsync(CancellationToken ct);
+    Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct);
+    Task RetainLiveTabsAsync(IReadOnlySet<string> ids);
     Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct);
 }
 
 public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHttpClientFactory clients,
-    ILogger<Varzesh3LiveBoardService> logger) : IVarzesh3LiveBoardService
+    ILogger<Varzesh3LiveBoardService> logger) : IVarzesh3LiveBoardService, IAsyncDisposable
 {
+    private readonly SemaphoreSlim _tabsGate = new(1);
+    private readonly Dictionary<string, IPage> _tabs = new();
+    private IBrowserContext? _liveContext;
+    private const string MatchApi = "https://web-api.varzesh3.com/v2.0/football/matches/";
     private const string LiveScoreUrl = "https://www.varzesh3.ir/livescore";
     private const string PublicCalendarApi = "https://web-api.varzesh3.com/v2.0/livescore/";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -165,6 +172,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                             if (time.Length == 0 && (status is MatchStatus.Postponed or MatchStatus.Cancelled)) time = "00:00";
                             if (!TryStart(Value(dateGroup, "date"), time, out start)) return false;
                         }
+                        if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) == requested.AddDays(1)) continue;
                         if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) != requested) return false;
                         var link = Value(fixture, "link");
                         if (link != "/football/match/" + id && !link.StartsWith("/football/match/" + id + "/", StringComparison.Ordinal)) return false;
@@ -252,22 +260,171 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         return true;
     }
 
+    public async Task<List<MatchDto>?> GetLiveScoresAsync(CancellationToken ct)
+    {
+        var date = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date);
+        var json = await GetJsonAsync(PublicCalendarApi + "today", ct);
+        return json != null && TryParseApiCalendar(json, date, out var matches) ? matches : null;
+    }
+
+    private async Task<string?> GetJsonAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var client = clients.CreateClient("Varzesh3Calendar");
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await client.SendAsync(request, ct);
+            return response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync(ct) : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "Varzesh3 JSON request unavailable.");
+            return null;
+        }
+    }
+
     public async Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
+        if (!match.SourceMatchId.StartsWith("v3:", StringComparison.Ordinal)
+            || !long.TryParse(match.SourceMatchId[3..], out var id)) return null;
+        var json = await GetJsonAsync(MatchApi + id.ToString(CultureInfo.InvariantCulture), ct);
+        return json == null ? null : ParseApiDetail(json, match);
+    }
+
+    internal static MatchDto? ParseApiDetail(string json, MatchDto prior)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            static JsonElement Child(JsonElement item, string key) =>
+                item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var value) ? value : default;
+            static string Value(JsonElement item, string key)
+            {
+                var value = Child(item, key);
+                return value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "" : value.ToString();
+            }
+            if ("v3:" + Value(root, "id") != prior.SourceMatchId ||
+                Value(Child(root, "host"), "name").Length == 0 || Value(Child(root, "guest"), "name").Length == 0)
+                return null;
+            var status = Value(root, "status") switch
+            {
+                "0" or "1" => MatchStatus.Upcoming,
+                "2" => ParseStatus(Value(root, "statusTitle"), true),
+                "4" => MatchStatus.Postponed,
+                "5" => MatchStatus.Cancelled,
+                "7" => MatchStatus.Finished,
+                _ => ParseStatus(Value(root, "statusTitle"), false)
+            };
+            if (status == MatchStatus.Unknown) return null;
+            var current = prior.Copy();
+            current.Status = status;
+            current.HomeScore = Number(Value(Child(root, "goals"), "host")) ?? prior.HomeScore;
+            current.AwayScore = Number(Value(Child(root, "goals"), "guest")) ?? prior.AwayScore;
+            current.Events = [];
+            current.Minute = null;
+            var time = Value(root, "liveTime");
+            SetMinute(current, time.Length > 0 ? time : Value(root, "statusTitle"));
+            if (status.IsInProgress() && current.Minute == null && prior.Status == status)
+            {
+                current.Minute = prior.Minute;
+                current.Events.AddRange(prior.Events.Where(e => e.Type == "status"));
+            }
+            var events = Child(root, "events");
+            current.HasDetailedEvents = events.ValueKind == JsonValueKind.Array;
+            if (current.HasDetailedEvents)
+                foreach (var e in events.EnumerateArray())
+                {
+                    var side = Value(e, "side");
+                    if (side is not ("0" or "1")) continue;
+                    var type = EventType(Value(e, "description"));
+                    if (type == null) continue;
+                    var minute = Regex.Match(Digits(Value(e, "time")), @"(\d+)(?:\+(\d+))?");
+                    if (!minute.Success || !int.TryParse(minute.Groups[1].Value, out var m)) continue;
+                    var player = type switch
+                    {
+                        "goal" => Value(e, "strickerName"),
+                        "substitution" => Value(e, "incomingPlayerName"),
+                        _ => Value(e, "offendingPlayerName")
+                    };
+                    current.Events.Add(new MatchEvent
+                    {
+                        Type = type, Team = side == "0" ? prior.HomeTeam : prior.AwayTeam,
+                        Player = player, OtherPlayer = type == "substitution" ? Value(e, "outgoingPlayerName") : "",
+                        Minute = m, ExtraMinute = minute.Groups[2].Success ? minute.Groups[2].Value : null
+                    });
+                }
+            current.HasFinalDetails = status == MatchStatus.Finished && current.HasDetailedEvents;
+            current.DetailRefreshFailed = false;
+            return current;
+        }
+        catch (JsonException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    public async Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct)
+    {
         if (!match.SourceMatchId.StartsWith("v3:", StringComparison.Ordinal)
             || !Uri.TryCreate(match.DetailUrl, UriKind.Absolute, out var uri)
-            || !IsMatchUrl(uri, match.SourceMatchId[3..]))
-            return null;
+            || !IsMatchUrl(uri, match.SourceMatchId[3..])) return null;
+        IPage page;
+        bool existing;
+        await _tabsGate.WaitAsync(ct);
+        try
+        {
+            _liveContext ??= await playwright.CreateContextAsync(ct);
+            existing = _tabs.TryGetValue(match.SourceMatchId, out var old) && !old.IsClosed;
+            page = existing ? old! : await _liveContext.NewPageAsync();
+            _tabs[match.SourceMatchId] = page;
+        }
+        finally { _tabsGate.Release(); }
+        try
+        {
+            if (existing && Uri.TryCreate(page.Url, UriKind.Absolute, out var previousUrl) && IsMatchUrl(previousUrl, match.SourceMatchId[3..]))
+                await page.ReloadAsync(new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 8000 }).WaitAsync(ct);
+            else
+                await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 8000 }).WaitAsync(ct);
+            await page.Locator("h1").WaitForAsync(new() { Timeout = 3000 }).WaitAsync(ct);
+            if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..]))
+                return null;
+            return ParseDetail(await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct), match);
+        }
+        catch
+        {
+            await RetireTabAsync(match.SourceMatchId);
+            throw;
+        }
+    }
 
-        await using var context = await playwright.CreateContextAsync(ct);
-        var page = await context.NewPageAsync();
-        await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 10000 }).WaitAsync(ct);
-        await page.Locator("h1").WaitForAsync(new() { Timeout = 5000 }).WaitAsync(ct);
-        if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..]))
-            return null;
-        var json = await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct);
-        return ParseDetail(json, match);
+    private async Task RetireTabAsync(string id)
+    {
+        await _tabsGate.WaitAsync();
+        try
+        {
+            if (_tabs.Remove(id, out var page))
+                try { await page.CloseAsync(); } catch (PlaywrightException) { }
+        }
+        finally { _tabsGate.Release(); }
+    }
+
+    public async Task RetainLiveTabsAsync(IReadOnlySet<string> ids)
+    {
+        await _tabsGate.WaitAsync();
+        try
+        {
+            foreach (var id in _tabs.Keys.Where(id => !ids.Contains(id)).ToList())
+                if (_tabs.Remove(id, out var page))
+                    try { await page.CloseAsync(); } catch (PlaywrightException) { }
+        }
+        finally { _tabsGate.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_liveContext != null) await _liveContext.DisposeAsync();
+        _tabsGate.Dispose();
     }
 
     private static bool IsMatchUrl(Uri uri, string id)

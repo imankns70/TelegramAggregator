@@ -800,6 +800,24 @@ public class Program
                {"type":"گل به خودی","side":"home","minute":"45+2'","player":"ناگاکورا","otherPlayer":"مارسلو ریان"}],
              "stats":{"مالکیت توپ":["%50","%50"],"مجموع شوت ها":["7","5"],"شوت در چارچوب":["3","2"],"کرنر":["4","2"]}}
             """;
+        var apiPrior = live.Copy();
+        apiPrior.SourceMatchId = "v3:497496";
+        const string apiDetail = """
+            {"id":497496,"status":2,"statusTitle":"زنده","liveTime":"45+2",
+             "host":{"name":"میزبان"},"guest":{"name":"میهمان"},"goals":{"host":1,"guest":0},
+             "events":[{"side":0,"description":"گل دقیقه 45","time":"45+2","strickerName":"بازیکن الف"},
+             {"side":1,"description":"کارت زرد","time":"20","offendingPlayerName":"بازیکن ب"},
+             {"side":1,"description":"تعویض","time":"30","incomingPlayerName":"ورودی","outgoingPlayerName":"خروجی"}]}
+            """;
+        var apiMatch = Varzesh3LiveBoardService.ParseApiDetail(apiDetail, apiPrior);
+        Check(apiMatch is { Status: MatchStatus.Live, HomeScore: 1, Minute: 45, HasDetailedEvents: true }
+            && apiMatch.Events.Any(e => e.Type == "goal" && e.Team == apiPrior.HomeTeam && e.DisplayMinute == "45+2")
+            && apiMatch.Events.Any(e => e.Type == "yellowcard" && e.Team == apiPrior.AwayTeam)
+            && apiMatch.Events.Any(e => e.Type == "substitution" && e.Player == "ورودی" && e.OtherPlayer == "خروجی"),
+            "Hybrid match API reads real event structure");
+        Check(Varzesh3LiveBoardService.ParseApiDetail(apiDetail.Replace("497496", "497497"), apiPrior) == null
+            && Varzesh3LiveBoardService.ParseApiDetail("invalid", apiPrior) == null,
+            "Hybrid match API rejects invalid or mismatched match payloads");
         var current = Varzesh3LiveBoardService.ParseDetail(detail, live);
         Check(current is { Status: MatchStatus.Halftime, HomeScore: 1, HasDetailedEvents: true }
             && current.Events.Any(e => e.Type == "goal" && e.Team == live.HomeTeam && e.DisplayMinute == "45+2")
