@@ -872,17 +872,6 @@ public class Program
             Status = MatchStatus.Finished, HomeScore = 1, AwayScore = 0, StartUtc = now.AddDays(-1).AddMinutes(i)
         }).ToList();
         List<MatchDto> allFixtures = [current!, matches[2], ..tomorrow, ..todaysSchedule, ..yesterdaysResults];
-        var finishedWithDetails = current!.Copy();
-        finishedWithDetails.Status = MatchStatus.Finished;
-        finishedWithDetails.StartUtc = now.AddHours(-2);
-        var previousDayWithDetails = finishedWithDetails.Copy();
-        previousDayWithDetails.StartUtc = previousDayWithDetails.StartUtc.AddDays(-1);
-        previousDayWithDetails.HomeTeam = "میزبان دیروز";
-        var disclosureBoard = LiveBoardMessageFormatter.FormatSourceBoard([current, finishedWithDetails, previousDayWithDetails], now, now, 15, new HashSet<int>());
-        Check(disclosureBoard.Contains("<details><summary>⏱️") && disclosureBoard.Contains("<details><summary>🏁")
-            && disclosureBoard.Contains("میزبان دیروز") && disclosureBoard.Contains("مالکیت توپ")
-            && disclosureBoard.Split("<details><summary>🏁").Length == 3,
-            "Live and both days of completed fixtures have independent expandable details");
         var board = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now, 10, new HashSet<int> { -1, 0, 1 });
         var preciseTime = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now.AddSeconds(7), 10, new HashSet<int>());
         Check(preciseTime.Contains("آخرین به‌روزرسانی ۱۳:۳۰:۰۷"), "The board shows the actual data-fetch seconds in Tehran time");

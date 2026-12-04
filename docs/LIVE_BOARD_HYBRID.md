@@ -20,7 +20,3 @@ Check malformed/wrong match JSON, goal/card/substitution mapping, calendar date 
 ## Refresh resilience and live layout
 
 The score feed has a minimum 15-second polling interval. Event JSON is polled no more often than every 30 seconds per active match; supplementary tabs remain independent. HTTP 429/403 responses pause direct API calls for at least five minutes (or longer if Retry-After requests it), HTTP 5xx for one minute, and network failures for 30 seconds. Logs record the actual status and cooldown, without claiming an upstream block without evidence. A failed fetch never advances the successful-fetch timestamp. API halftime/full-time transitions take precedence over older browser observations. Match cards use a stopwatch, separate chronological team event lines with player/assist/substitution names and a dedicated statistics section; recent events are marked inline rather than repeated. Names that are missing from the source are not invented.
-
-## Expandable match details
-
-Every live match and completed match from today or yesterday has a collapsed details block, with score/status in the summary. Completed match event JSON and browser statistics are backfilled once after a successful final response and persisted in the existing snapshot; missing requests retry after ten minutes, with a single historical request per lane and live matches prioritized. Historical reads do not advance the live freshness clock. Large calendars compact detail content before omitting any fixture, and retain a single pinned message.
