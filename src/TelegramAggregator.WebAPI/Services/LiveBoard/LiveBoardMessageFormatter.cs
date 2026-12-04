@@ -55,13 +55,14 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         foreach (var (events, stats, highlights, keyEventsOnly, compactGroups) in new[]
         {
             (true, true, true, false, false),
-            (true, false, true, false, false),
-            (true, false, false, true, false),
+            (true, true, true, false, true),
+            (true, false, true, false, true),
+            (true, false, false, true, true),
             (false, false, false, false, true)
         })
         {
             var html = Render(events, stats, highlights, keyEventsOnly, compactGroups);
-            if (Encoding.UTF8.GetByteCount(html) <= RichMessageTextLimit
+            if (CountRichTextCharacters(html) <= RichMessageTextLimit
                 && CountRichBlocks(html) <= RichMessageBlockLimit)
                 return html;
         }
@@ -141,6 +142,10 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     private static string DayDate(DateTime localDate) =>
         ToPersianNumerals(localDate.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")));
+
+    // Telegram limits rendered text characters, not the byte count of the HTML markup.
+    internal static int CountRichTextCharacters(string html) =>
+        System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", "\n")).Length;
 
     private static int CountRichBlocks(string html) =>
         System.Text.RegularExpressions.Regex.Matches(html, @"<(?:p|blockquote|details|summary)(?:\s|>)").Count;

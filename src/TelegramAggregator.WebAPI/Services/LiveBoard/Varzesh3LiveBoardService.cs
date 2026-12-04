@@ -458,7 +458,20 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             await page.Locator("h1").WaitForAsync(new() { Timeout = 3000 }).WaitAsync(ct);
             if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..]))
                 return null;
-            return ParseDetail(await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct), match);
+            MatchDto? best = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                var parsed = ParseDetail(await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct), match);
+                if (parsed != null)
+                {
+                    best = parsed;
+                    if (parsed.HasDetailedEvents && parsed.Statistics != null) return parsed;
+                }
+                if (attempt < 2) await Task.Delay(750, ct);
+            }
+            if (best == null || (!best.HasDetailedEvents && best.Statistics == null))
+                logger.LogWarning("Match page did not expose details for {MatchId}.", match.SourceMatchId);
+            return best;
         }
         catch
         {
@@ -726,13 +739,16 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                 const homeRight = center(headers[0]) > center(headers[1]);
                 for (const row of [...eventContainer.children].slice(1)) {
                     const minute = txt(row.children[1]);
-                    const content = row.children[2];
-                    if (!content) continue;
-                    const side = (center(content) > center(row.children[1])) === homeRight ? 'home' : 'away';
-                    for (const entry of content.children) {
-                        const icon = entry.querySelector('img[alt]');
-                        const players = [...entry.querySelectorAll('span')].filter(e => !e.querySelector('span') && /\p{L}/u.test(txt(e))).map(txt);
-                        if (icon) events.push({ type: icon.alt, side, minute, player: players[0] || '', otherPlayer: players[1] || '' });
+                    if (!/[0-9۰-۹٠-٩]/.test(minute)) continue;
+                    for (const content of [row.children[0], row.children[2]]) {
+                        if (!content) continue;
+                        const side = (center(content) > center(row.children[1])) === homeRight ? 'home' : 'away';
+                        for (const entry of content.children) {
+                            const icon = entry.querySelector('img[alt]');
+                            const players = [...entry.querySelectorAll('span')].filter(e => !e.querySelector('span') && /\p{L}/u.test(txt(e)))
+                                .map(txt).filter(t => !/^(گل پنالتی|گل به خودی|پنالتی|کارت زرد|کارت قرمز)$/.test(t));
+                            if (icon) events.push({ type: icon.alt, side, minute, player: players[0] || '', otherPlayer: players[1] || '' });
+                        }
                     }
                 }
             }

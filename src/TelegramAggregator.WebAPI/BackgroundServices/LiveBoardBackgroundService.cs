@@ -326,33 +326,27 @@ public class LiveBoardBackgroundService(
             var result = await task;
             if (!current.TryGetValue(id, out var prior)) continue;
             if (result.Match is { } update && update.StartUtc == prior.StartUtc
-                && !LiveBoardUpdates.IsEarlierMatchState(update, prior)
-                && !(update.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown))
+                && update.SourceMatchId == prior.SourceMatchId)
             {
-                if (_apiSuccess.TryGetValue(id, out var scoreAt) && now - scoreAt < interval + interval
-                    && !(update.Status != prior.Status && update.Status is MatchStatus.Halftime or MatchStatus.Finished))
+                var canAdvance = !LiveBoardUpdates.IsEarlierMatchState(update, prior)
+                    && !(update.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown);
+                var scoreFresh = _apiSuccess.TryGetValue(id, out var scoreAt) && now - scoreAt < interval + interval;
+                var terminalAdvance = update.Status != prior.Status && update.Status is MatchStatus.Halftime or MatchStatus.Finished;
+                // Detail endpoints can lag the aggregate minute (or omit it entirely).
+                // Never discard score-consistent events just because the state cannot advance.
+                var merged = canAdvance && (!scoreFresh || terminalAdvance) ? update : prior.Copy();
+                if (ReferenceEquals(merged, update))
                 {
-                    // The aggregate score feed owns the fast scoreboard; details only enrich it.
-                    var enriched = prior.Copy();
-                    if (update.HasDetailedEvents && update.HomeScore == prior.HomeScore && update.AwayScore == prior.AwayScore)
-                    {
-                        enriched.Events = prior.Events.Where(e => e.Type == "status")
-                            .Concat(update.Events.Where(e => e.Type != "status")).ToList();
-                        enriched.HasDetailedEvents = true;
-                        enriched.HasFinalDetails = prior.Status == MatchStatus.Finished && update.HasFinalDetails;
-                    }
-                    update = enriched;
+                    if (prior.Status != MatchStatus.Finished) merged.LastStatusFetchedAt = result.FetchedAt;
+                    LiveBoardUpdates.ObserveLiveProgress(merged, prior, result.FetchedAt);
+                    LiveBoardUpdates.PreserveMatchDetails(merged, prior);
+                    if (merged.Status.IsInProgress() || prior.Status.IsInProgress()) RecordSuccessfulFetch(result.FetchedAt);
                 }
-                if (update.HasDetailedEvents && result.Match.HasDetailedEvents &&
-                    result.Match.HomeScore == update.HomeScore && result.Match.AwayScore == update.AwayScore)
+                LiveBoardUpdates.EnrichLiveDetails(merged, update);
+                LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
+                if (update.HasDetailedEvents && update.HomeScore == merged.HomeScore && update.AwayScore == merged.AwayScore)
                     _eventApiSuccess[id] = result.FetchedAt;
-                if (prior.Status != MatchStatus.Finished) update.LastStatusFetchedAt = result.FetchedAt;
-                LiveBoardUpdates.ObserveLiveProgress(update, prior, result.FetchedAt);
-                LiveBoardUpdates.PreserveMatchDetails(update, prior);
-                LiveBoardUpdates.UpdateHighlights(update, prior, result.FetchedAt);
-                detailed[id] = update;
-                if (update.Status.IsInProgress() || prior.Status.IsInProgress())
-                    RecordSuccessfulFetch(result.FetchedAt);
+                detailed[id] = merged;
             }
             else if (prior.Status.IsInProgress() && (!_apiSuccess.TryGetValue(id, out var recent) || now - recent >= interval + interval))
             {
@@ -361,7 +355,6 @@ public class LiveBoardBackgroundService(
                 detailed[id] = copy;
             }
         }
-        var detailIntervalForEvents = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds) * 2);
         // Browser observations never delay or overwrite a fresh API score.
         foreach (var (id, task) in _statisticsTasks.Where(x => x.Value.IsCompleted).ToList())
         {
@@ -380,20 +373,12 @@ public class LiveBoardBackgroundService(
                 if (prior.Status != MatchStatus.Finished) merged.LastStatusFetchedAt = result.FetchedAt;
                 LiveBoardUpdates.ObserveLiveProgress(merged, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(merged, prior);
-                LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
                 if (prior.Status.IsInProgress() || merged.Status.IsInProgress()) RecordSuccessfulFetch(result.FetchedAt);
             }
-            else if (pageMatch.HasDetailedEvents && pageMatch.HomeScore == prior.HomeScore && pageMatch.AwayScore == prior.AwayScore)
-            {
-                // Even when API state is fresher, DOM can supply missing names/assists.
-                // Keep API events and only enrich matching events from an older page.
-                var allowNew = (!_eventApiSuccess.TryGetValue(id, out var eventAt) || now - eventAt >= detailIntervalForEvents)
-                    && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior);
-                merged.Events = LiveBoardUpdates.MergeSupplementaryEvents(prior.Events, pageMatch.Events, allowNew);
-                merged.HasDetailedEvents = true;
-                LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
-            }
-            merged.Statistics = pageMatch.Statistics ?? prior.Statistics;
+            // The page may be a few minutes behind but still supply events and statistics.
+            LiveBoardUpdates.EnrichLiveDetails(merged, pageMatch);
+            LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
+            merged.Statistics ??= prior.Statistics;
             detailed[id] = merged;
         }
         foreach (var date in _days.Keys.ToList())
@@ -409,7 +394,7 @@ public class LiveBoardBackgroundService(
         // Never poll future fixtures or finished matches as part of the live loop.
         var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
         var candidates = AllMatches(now).Where(m => ShouldPollMatch(m, now))
-            .OrderBy(m => _detailAttempted.GetValueOrDefault(m.SourceMatchId)).ToList();
+            .OrderBy(m => _detailAttempted.GetValueOrDefault(m.SourceMatchId)).ThenBy(m => m.HasDetailedEvents).ToList();
         var activeDetailIds = candidates.Select(m => m.SourceMatchId).ToHashSet();
         foreach (var id in _detailAttempted.Keys.Where(id => !activeDetailIds.Contains(id) && !_detailTasks.ContainsKey(id)).ToList())
             _detailAttempted.Remove(id);
@@ -427,7 +412,7 @@ public class LiveBoardBackgroundService(
             _statisticsAttempted.Remove(id);
         foreach (var id in _apiSuccess.Keys.Where(id => !activeDetailIds.Contains(id)).ToList())
             _apiSuccess.Remove(id);
-        foreach (var match in candidates.OrderBy(m => _statisticsAttempted.GetValueOrDefault(m.SourceMatchId)))
+        foreach (var match in candidates.OrderBy(m => _statisticsAttempted.GetValueOrDefault(m.SourceMatchId)).ThenBy(m => m.Statistics != null && m.HasDetailedEvents))
         {
             if (_statisticsTasks.Count >= 4) break;
             if (_statisticsTasks.ContainsKey(match.SourceMatchId)) continue;

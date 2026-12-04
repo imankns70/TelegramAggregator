@@ -81,6 +81,19 @@ internal static class LiveBoardUpdates
         return result;
     }
 
+    internal static void EnrichLiveDetails(MatchDto target, MatchDto observation)
+    {
+        if (target.SourceMatchId != observation.SourceMatchId || target.StartUtc != observation.StartUtc
+            || !(target.Status.IsInProgress() || target.Status == MatchStatus.Finished)) return;
+        if (observation.Statistics != null && (observation.Status.IsInProgress() || observation.Status == MatchStatus.Finished))
+            target.Statistics = observation.Statistics;
+        if (!observation.HasDetailedEvents || observation.HomeScore != target.HomeScore || observation.AwayScore != target.AwayScore)
+            return;
+        target.Events = MergeSupplementaryEvents(target.Events, observation.Events, true);
+        target.HasDetailedEvents = true;
+        target.HasFinalDetails |= target.Status == MatchStatus.Finished && observation.HasFinalDetails;
+    }
+
     public static void PreserveMatchDetails(MatchDto current, MatchDto previous)
     {
         if (previous == null || current.StartUtc != previous.StartUtc ||
@@ -97,7 +110,8 @@ internal static class LiveBoardUpdates
         if (current.HasDetailedEvents)
         {
             // Retain names/assists supplied by the other source, not stale or removed events.
-            current.Events = MergeSupplementaryEvents(current.Events, previous.Events, false);
+            current.Events = MergeSupplementaryEvents(current.Events, previous.Events,
+                current.HomeScore == previous.HomeScore && current.AwayScore == previous.AwayScore);
             return;
         }
 

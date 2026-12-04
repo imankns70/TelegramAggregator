@@ -838,6 +838,17 @@ public class Program
         overdue.Status = MatchStatus.Finished;
         Check(!LiveBoardBackgroundService.NeedsStatusVerification(overdue, recoveryTime),
             "Verified finished matches do not need periodic status reconciliation");
+        var laterScore = apiPrior.Copy();
+        laterScore.Status = MatchStatus.Live;
+        laterScore.Minute = 50;
+        laterScore.HomeScore = 1;
+        laterScore.AwayScore = 0;
+        laterScore.Events = [];
+        LiveBoardUpdates.EnrichLiveDetails(laterScore, apiMatch!);
+        Check(laterScore.Minute == 50 && laterScore.Events.Any(e => e.Type == "goal" && e.Player == "بازیکن الف"),
+            "A slower detail response enriches the newer score without rolling the minute back");
+        Check(LiveBoardMessageFormatter.CountRichTextCharacters("<p>گل</p>") < System.Text.Encoding.UTF8.GetByteCount("<p>گل</p>"),
+            "Rich text limit counts visible characters rather than HTML bytes");
         var archiveTime = DateTimeOffset.Parse("2026-12-04T16:30:00Z");
         var archiveMatch = apiPrior.Copy();
         archiveMatch.Status = MatchStatus.Finished;
@@ -915,7 +926,7 @@ public class Program
         Check(board.Contains("<details><summary>📅 بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
             && board.Contains("<details><summary>📅 بازی‌های فردا"), "Today, yesterday and tomorrow are collapsible sections of one message");
         Check(allFixtures.All(m => board.Contains(m.HomeTeam) && board.Contains(m.AwayTeam))
-            && System.Text.Encoding.UTF8.GetByteCount(board) <= 32768
+            && LiveBoardMessageFormatter.CountRichTextCharacters(board) <= 32768
             && !board.Contains("بازی دیگر در این پیام جا نشد"), "All 181 fixtures fit in the single rich board");
         Check(!board.Contains("اطلاعات این روز ممکن است") && !board.Contains("اطلاعات قابل تأیید")
             && !board.Contains("بازی‌ای برای این روز ثبت نشده است"), "Incomplete fetches do not show unwanted warnings or false empty results");
