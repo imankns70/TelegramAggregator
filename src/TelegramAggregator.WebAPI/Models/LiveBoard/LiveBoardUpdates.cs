@@ -17,6 +17,11 @@ internal static class LiveBoardUpdates
         match.Status.IsInProgress() && match.LastLiveProgressUtc is { } last
         && now - last > TimeSpan.FromMinutes(match.Status == MatchStatus.Halftime ? 25 : 5);
 
+    internal static bool ShouldDisplayLive(MatchDto match, DateTimeOffset now) =>
+        match.Status.IsInProgress() && (!IsLiveStatusStale(match, now)
+            || (match.LastStatusFetchedAt is { } confirmed && now - confirmed < TimeSpan.FromMinutes(2)
+                && match.StartUtc <= now && now - match.StartUtc < TimeSpan.FromHours(3)));
+
     public static bool IsEarlierMatchState(MatchDto current, MatchDto previous)
     {
         if (previous == null)

@@ -870,6 +870,18 @@ public class Program
         var staleBoard = LiveBoardMessageFormatter.FormatSourceBoard([unchanged], staleTime, staleTime, 15, new HashSet<int>());
         Check(!staleBoard.Contains("بازی‌های زنده") && staleBoard.Contains("وضعیت نهایی تأیید نشده"),
             "A stalled match is removed from live presentation without inventing full time");
+        var freshlyConfirmed = unchanged.Copy();
+        freshlyConfirmed.StartUtc = staleTime.AddHours(-1);
+        freshlyConfirmed.LastStatusFetchedAt = staleTime;
+        Check(LiveBoardUpdates.ShouldDisplayLive(freshlyConfirmed, staleTime),
+            "A recently confirmed live match is not hidden merely because its minute is temporarily unchanged");
+        var discovered = LiveBoardBackgroundService.DiscoverLiveMatches([freshlyConfirmed], new HashSet<string>(),
+            DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(staleTime).Date), staleTime).ToList();
+        Check(discovered.Count == 1 && discovered[0].LastStatusFetchedAt == staleTime,
+            "The live source can discover a match missing from a cached calendar");
+        Check(!LiveBoardBackgroundService.CanStartArchive([freshlyConfirmed], staleTime)
+            && LiveBoardBackgroundService.CanStartArchive([archiveMatch], staleTime),
+            "Archive jobs yield to live work");
         var finished = unchanged.Copy();
         finished.Status = MatchStatus.Finished;
         Check(!LiveBoardUpdates.IsEarlierMatchState(finished, unchanged) &&

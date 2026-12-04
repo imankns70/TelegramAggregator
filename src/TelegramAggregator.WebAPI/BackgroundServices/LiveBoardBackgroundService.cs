@@ -31,6 +31,7 @@ public class LiveBoardBackgroundService(
     private Task? _tabCleanupTask;
     private Task? _publishTask;
     private Task<ArchiveSnapshot>? _archiveTask;
+    private CancellationTokenSource? _archiveCancellation;
     private DateTimeOffset _archiveNextAllowed;
     private readonly Dictionary<string, DateTimeOffset> _archiveRetryAt = new();
     private readonly HashSet<DateOnly> _archiveDirtyDates = new();
@@ -38,6 +39,7 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<DateOnly, Task<DaySnapshot?>> _verificationTasks = new();
     private readonly Dictionary<DateOnly, DateTimeOffset> _verificationDue = new();
     private DateTimeOffset _liveScoresAttempted;
+    private bool _lastScoreFeedSucceeded;
     private DateTimeOffset? _lastSuccessfulDataFetch;
     private DateOnly _lastCycleDay;
     private readonly HashSet<DateOnly> _failedDays = new();
@@ -81,9 +83,9 @@ public class LiveBoardBackgroundService(
             if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0 || _archiveTask != null) && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
-            if (HasLiveWork(now) && _liveScoresTask == null)
+            if (_liveScoresTask == null)
             {
-                var scoreDelay = _liveScoresAttempted + liveInterval - now;
+                var scoreDelay = _liveScoresAttempted + (HasLiveWork(now) ? liveInterval : TimeSpan.FromMinutes(2)) - now;
                 if (scoreDelay < delay) delay = scoreDelay;
             }
             var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
@@ -107,6 +109,7 @@ public class LiveBoardBackgroundService(
             _lastCycleDay = today;
             _lastSuccessfulDataFetch = null;
             _liveScoresAttempted = default;
+            _lastScoreFeedSucceeded = false;
             _nextRefresh.Clear(); // each calendar is fetched once again on a new Tehran day
         }
         var desired = new[] { -1, 0, 1 }.Select(offset => (Offset: offset, Date: today.AddDays(offset))).ToList();
@@ -167,6 +170,9 @@ public class LiveBoardBackgroundService(
                 LiveBoardUpdates.UpdateHighlights(match, prior, fresh.FetchedAt);
                 return match;
             }).ToList();
+            // Preserve a separately confirmed live fixture if the daily snapshot omitted it.
+            var known = matches.Select(m => m.SourceMatchId).ToHashSet();
+            matches.AddRange(previous.Values.Where(m => m.Status.IsInProgress() && ToDate(m.StartUtc) == date && known.Add(m.SourceMatchId)));
             // The producer validates dated fixtures. Keep a second guard at the cache boundary.
             if (matches.Any(m => ToDate(m.StartUtc) != date))
             {
@@ -200,9 +206,12 @@ public class LiveBoardBackgroundService(
         {
             _liveScoresTask = null;
             var scores = await scoreTask;
+            _lastScoreFeedSucceeded = scores != null && ToDate(scores.FetchedAt) == today;
             if (scores != null && ToDate(scores.FetchedAt) == today)
             {
                 var byId = scores.Matches.ToDictionary(m => m.SourceMatchId);
+                if (!_days.ContainsKey(today) && scores.Matches.Any(m => m.Status.IsInProgress() && ToDate(m.StartUtc) == today))
+                    _days[today] = new DaySnapshot(DateTimeOffset.MinValue, []);
                 foreach (var date in _days.Keys.ToList())
                 {
                     var snapshot = _days[date];
@@ -223,6 +232,17 @@ public class LiveBoardBackgroundService(
                         updated = true;
                         return fresh;
                     }).ToList();
+                    if (date == today)
+                    {
+                        var knownIds = merged.Select(m => m.SourceMatchId).ToHashSet();
+                        foreach (var fresh in DiscoverLiveMatches(scores.Matches, knownIds, today, scores.FetchedAt))
+                        {
+                            merged.Add(fresh);
+                            _apiSuccess[fresh.SourceMatchId] = scores.FetchedAt;
+                            RecordSuccessfulFetch(scores.FetchedAt);
+                            updated = true;
+                        }
+                    }
                     if (updated)
                     {
                         _days[date] = new DaySnapshot(snapshot.FetchedAt, merged);
@@ -231,7 +251,7 @@ public class LiveBoardBackgroundService(
                 }
             }
         }
-        if (_liveScoresTask == null && HasLiveWork(now) && now - _liveScoresAttempted >= interval)
+        if (_liveScoresTask == null && now - _liveScoresAttempted >= (HasLiveWork(now) ? interval : TimeSpan.FromMinutes(2)))
         {
             _liveScoresAttempted = now;
             _liveScoresTask = FetchLiveScoresAsync(scraper, ct);
@@ -243,7 +263,12 @@ public class LiveBoardBackgroundService(
         {
             _verificationTasks.Remove(date);
             var result = await task;
-            if (result == null || !_days.TryGetValue(date, out var saved)) continue;
+            if (result == null) continue;
+            if (!_days.TryGetValue(date, out var saved))
+            {
+                if (!result.Matches.Any(m => m.Status.IsInProgress() && ToDate(m.StartUtc) == date)) continue;
+                saved = new DaySnapshot(DateTimeOffset.MinValue, []);
+            }
             var incoming = result.Matches.ToDictionary(m => m.SourceMatchId);
             var count = 0;
             var merged = saved.Matches.Select(prior =>
@@ -261,6 +286,13 @@ public class LiveBoardBackgroundService(
                 count++;
                 return fresh;
             }).ToList();
+            var knownIds = merged.Select(m => m.SourceMatchId).ToHashSet();
+            foreach (var fresh in DiscoverLiveMatches(result.Matches, knownIds, date, result.FetchedAt))
+            {
+                merged.Add(fresh);
+                RecordSuccessfulFetch(result.FetchedAt);
+                count++;
+            }
             if (count > 0)
             {
                 _days[date] = new DaySnapshot(saved.FetchedAt, merged);
@@ -273,7 +305,7 @@ public class LiveBoardBackgroundService(
         if (_verificationTasks.Count == 0)
         {
             var date = AllMatches(now).Where(m => NeedsStatusVerification(m, now))
-                .Select(m => ToDate(m.StartUtc)).Distinct()
+                .Select(m => ToDate(m.StartUtc)).Concat(!_lastScoreFeedSucceeded ? new[] { today } : Array.Empty<DateOnly>()).Distinct()
                 .Where(d => d >= today.AddDays(-1) && d <= today && _verificationDue.GetValueOrDefault(d) <= now)
                 .OrderBy(d => _verificationDue.GetValueOrDefault(d)).ThenByDescending(d => d)
                 .Select(d => (DateOnly?)d).FirstOrDefault();
@@ -411,9 +443,13 @@ public class LiveBoardBackgroundService(
 
         // Historical details are independent of live score and live detail tasks.
         // Consume one completed archive result, then start at most one new archive job.
+        var archiveAllowed = CanStartArchive(AllMatches(now), now);
+        if (!archiveAllowed && _archiveTask is { IsCompleted: false }) _archiveCancellation?.Cancel();
         if (_archiveTask is { IsCompleted: true } archiveTask)
         {
             _archiveTask = null;
+            _archiveCancellation?.Dispose();
+            _archiveCancellation = null;
             var archived = await archiveTask;
             if (_days.TryGetValue(archived.Date, out var saved))
             {
@@ -436,7 +472,7 @@ public class LiveBoardBackgroundService(
         }
         foreach (var date in _archiveDirtyDates.Where(date => !_days.ContainsKey(date)).ToList()) _archiveDirtyDates.Remove(date);
         changed.UnionWith(_archiveDirtyDates);
-        if (_archiveTask == null && now >= _archiveNextAllowed)
+        if (_archiveTask == null && archiveAllowed && now >= _archiveNextAllowed)
         {
             var next = AllMatches(now).Where(m => NeedsArchiveDetails(m, now)
                     && !_detailTasks.ContainsKey(m.SourceMatchId) && !_statisticsTasks.ContainsKey(m.SourceMatchId)
@@ -445,7 +481,8 @@ public class LiveBoardBackgroundService(
             if (next != null)
             {
                 _archiveNextAllowed = now.AddSeconds(60);
-                _archiveTask = FetchArchiveAsync(next.Copy(), ct);
+                _archiveCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _archiveTask = FetchArchiveAsync(next.Copy(), _archiveCancellation.Token);
             }
         }
         foreach (var id in _archiveRetryAt.Keys.Where(id => !AllMatches(now).Any(m => m.SourceMatchId == id)).ToList())
@@ -516,6 +553,23 @@ public class LiveBoardBackgroundService(
         }
     }
 
+    internal static bool CanStartArchive(IEnumerable<MatchDto> matches, DateTimeOffset now) =>
+        !matches.Any(m => ShouldPollMatch(m, now) || m.Status == MatchStatus.Upcoming
+            && m.StartUtc > now && m.StartUtc <= now.AddMinutes(5));
+
+    internal static IEnumerable<MatchDto> DiscoverLiveMatches(IEnumerable<MatchDto> incoming, HashSet<string> knownIds,
+        DateOnly date, DateTimeOffset observed)
+    {
+        foreach (var match in incoming)
+        {
+            if (!match.Status.IsInProgress() || ToDate(match.StartUtc) != date || !knownIds.Add(match.SourceMatchId)) continue;
+            var fresh = match.Copy();
+            fresh.LastStatusFetchedAt = observed;
+            LiveBoardUpdates.ObserveLiveProgress(fresh, null, observed);
+            yield return fresh;
+        }
+    }
+
     internal static bool NeedsArchiveDetails(MatchDto match, DateTimeOffset now) =>
         match.Status == MatchStatus.Finished && ToDate(match.StartUtc) >= ToDate(now).AddDays(-1)
         && ToDate(match.StartUtc) <= ToDate(now)
@@ -562,6 +616,7 @@ public class LiveBoardBackgroundService(
                 budget.CancelAfter(TimeSpan.FromSeconds(25));
                 return await read(budget.Token).WaitAsync(budget.Token);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "Archive {Source} fetch failed for {MatchId}.", source, match.SourceMatchId);

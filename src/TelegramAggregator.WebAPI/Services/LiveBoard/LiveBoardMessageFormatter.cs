@@ -46,9 +46,9 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         DateTimeOffset now, DateTimeOffset? lastFetch, int refreshSeconds, IReadOnlySet<int> incompleteDays)
     {
         var date = LiveBoardMatchDay.ToTehran(now).Date;
-        var live = matches.Where(m => m.Status.IsInProgress() && !LiveBoardUpdates.IsLiveStatusStale(m, now))
+        var live = matches.Where(m => LiveBoardUpdates.ShouldDisplayLive(m, now))
             .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.StartUtc).ToList();
-        var scheduled = matches.Where(m => !m.Status.IsInProgress() || LiveBoardUpdates.IsLiveStatusStale(m, now)).ToList();
+        var scheduled = matches.Where(m => !LiveBoardUpdates.ShouldDisplayLive(m, now)).ToList();
 
         // Prefer full details; if an exceptionally large calendar approaches Telegram's
         // rich-message limits, compact the live statistics before removing any fixture.
