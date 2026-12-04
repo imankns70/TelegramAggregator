@@ -33,6 +33,8 @@ public class LiveBoardBackgroundService(
     private DateTimeOffset _nextFinalEventFetch;
     private DateTimeOffset _nextFinalStatsFetch;
     private Task<DaySnapshot?>? _liveScoresTask;
+    private readonly Dictionary<DateOnly, Task<DaySnapshot?>> _verificationTasks = new();
+    private readonly Dictionary<DateOnly, DateTimeOffset> _verificationDue = new();
     private DateTimeOffset _liveScoresAttempted;
     private DateTimeOffset? _lastSuccessfulDataFetch;
     private DateOnly _lastCycleDay;
@@ -68,13 +70,14 @@ public class LiveBoardBackgroundService(
                 : TimeSpan.FromMinutes(Math.Max(1, settings.OfflineRefreshMinutes));
             if (AllMatches(now).Any(m => m.Status == MatchStatus.Finished && (m.FinalEventsFetchedAt == null || m.FinalStatisticsFetchedAt == null)) && delay > liveInterval)
                 delay = liveInterval;
+            if (AllMatches(now).Any(m => NeedsStatusVerification(m, now)) && delay > TimeSpan.FromSeconds(60)) delay = TimeSpan.FromSeconds(60);
             var nextKickoff = AllMatches(now).Where(m => m.Status == MatchStatus.Upcoming && m.StartUtc > now)
                 .Select(m => (TimeSpan?)(m.StartUtc - now)).Min();
             if (nextKickoff is { } next && next < delay) delay = next;
             var nextRefresh = _nextRefresh.Values.Where(t => t > now)
                 .Select(t => (TimeSpan?)(t - now)).Min();
             if (nextRefresh is { } refreshDelay && refreshDelay < delay) delay = refreshDelay;
-            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null) && delay > TimeSpan.FromSeconds(1))
+            if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0) && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
             if (HasLiveWork(now) && _liveScoresTask == null)
@@ -150,12 +153,14 @@ public class LiveBoardBackgroundService(
             {
                 if (!previous.TryGetValue(match.SourceMatchId, out var prior) || prior.StartUtc != match.StartUtc)
                 {
+                    match.LastStatusFetchedAt = fresh.FetchedAt;
                     LiveBoardUpdates.ObserveLiveProgress(match, null, fresh.FetchedAt);
                     return match;
                 }
                 if (LiveBoardUpdates.IsEarlierMatchState(match, prior) ||
                     match.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown)
                     return prior.Copy();
+                match.LastStatusFetchedAt = fresh.FetchedAt;
                 LiveBoardUpdates.ObserveLiveProgress(match, prior, fresh.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(match, prior);
                 LiveBoardUpdates.UpdateHighlights(match, prior, fresh.FetchedAt);
@@ -203,11 +208,12 @@ public class LiveBoardBackgroundService(
                     var updated = false;
                     var merged = snapshot.Matches.Select(prior =>
                     {
-                        if (!ShouldPollMatch(prior, now) || !byId.TryGetValue(prior.SourceMatchId, out var fresh)
+                        if (!(ShouldPollMatch(prior, now) || NeedsStatusVerification(prior, now)) || !byId.TryGetValue(prior.SourceMatchId, out var fresh)
                             || ToDate(fresh.StartUtc) != date || fresh.Status == MatchStatus.Unknown
                             || LiveBoardUpdates.IsEarlierMatchState(fresh, prior)) return prior;
                         // Source match ID and calendar date are authoritative; kickoff can be corrected.
                         fresh.StartUtc = prior.StartUtc;
+                        fresh.LastStatusFetchedAt = scores.FetchedAt;
                         LiveBoardUpdates.ObserveLiveProgress(fresh, prior, scores.FetchedAt);
                         LiveBoardUpdates.PreserveMatchDetails(fresh, prior);
                         LiveBoardUpdates.UpdateHighlights(fresh, prior, scores.FetchedAt);
@@ -228,6 +234,53 @@ public class LiveBoardBackgroundService(
         {
             _liveScoresAttempted = now;
             _liveScoresTask = FetchLiveScoresAsync(scraper, ct);
+        }
+
+        // A bounded, independent read of the normal visible calendar reconciles stale
+        // live status and overdue kickoffs without replacing the daily schedule.
+        foreach (var (date, task) in _verificationTasks.Where(x => x.Value.IsCompleted).ToList())
+        {
+            _verificationTasks.Remove(date);
+            var result = await task;
+            if (result == null || !_days.TryGetValue(date, out var saved)) continue;
+            var incoming = result.Matches.ToDictionary(m => m.SourceMatchId);
+            var count = 0;
+            var merged = saved.Matches.Select(prior =>
+            {
+                if (!(NeedsStatusVerification(prior, now) || ShouldPollMatch(prior, now)) || !incoming.TryGetValue(prior.SourceMatchId, out var fresh)
+                    || ToDate(fresh.StartUtc) != date || fresh.Status == MatchStatus.Unknown
+                    || LiveBoardUpdates.IsEarlierMatchState(fresh, prior)) return prior;
+                fresh.StartUtc = prior.StartUtc;
+                fresh.LastStatusFetchedAt = result.FetchedAt;
+                fresh.DetailRefreshFailed = false;
+                LiveBoardUpdates.ObserveLiveProgress(fresh, prior, result.FetchedAt);
+                LiveBoardUpdates.PreserveMatchDetails(fresh, prior);
+                LiveBoardUpdates.UpdateHighlights(fresh, prior, result.FetchedAt);
+                RecordSuccessfulFetch(result.FetchedAt);
+                count++;
+                return fresh;
+            }).ToList();
+            if (count > 0)
+            {
+                _days[date] = new DaySnapshot(saved.FetchedAt, merged);
+                changed.Add(date);
+                logger.LogInformation("Visible calendar verified {Count} match statuses for {Date}.", count, date);
+            }
+        }
+        foreach (var date in _verificationDue.Keys.Where(d => d < today.AddDays(-1)).ToList()) _verificationDue.Remove(date);
+        // Only one browser calendar verification at a time; it never blocks the live API lane.
+        if (_verificationTasks.Count == 0)
+        {
+            var date = AllMatches(now).Where(m => NeedsStatusVerification(m, now))
+                .Select(m => ToDate(m.StartUtc)).Distinct()
+                .Where(d => d >= today.AddDays(-1) && d <= today && _verificationDue.GetValueOrDefault(d) <= now)
+                .OrderBy(d => _verificationDue.GetValueOrDefault(d)).ThenByDescending(d => d)
+                .Select(d => (DateOnly?)d).FirstOrDefault();
+            if (date is { } day)
+            {
+                _verificationDue[day] = now.AddMinutes(2);
+                _verificationTasks[day] = VerifyVisibleStatusesAsync(scraper, day.DayNumber - today.DayNumber, today, ct);
+            }
         }
 
         // Detail requests are independent of the daily calendars and of each
@@ -262,6 +315,7 @@ public class LiveBoardBackgroundService(
                     _eventApiSuccess[id] = result.FetchedAt;
                 if (update.Status == MatchStatus.Finished && result.Match.Status == MatchStatus.Finished)
                     update.FinalEventsFetchedAt = result.FetchedAt;
+                if (prior.Status != MatchStatus.Finished) update.LastStatusFetchedAt = result.FetchedAt;
                 LiveBoardUpdates.ObserveLiveProgress(update, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(update, prior);
                 LiveBoardUpdates.UpdateHighlights(update, prior, result.FetchedAt);
@@ -292,6 +346,7 @@ public class LiveBoardBackgroundService(
                 && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior) && pageMatch.Status != MatchStatus.Unknown)
             {
                 merged = pageMatch;
+                if (prior.Status != MatchStatus.Finished) merged.LastStatusFetchedAt = result.FetchedAt;
                 LiveBoardUpdates.ObserveLiveProgress(merged, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(merged, prior);
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
@@ -389,7 +444,8 @@ public class LiveBoardBackgroundService(
                 || matchesToShow.Any(m => ToDate(m.StartUtc) == date && m.DetailRefreshFailed))
                 incomplete.Add(offset);
         }
-        var lastFetch = _days.Values.Select(snapshot => (DateTimeOffset?)snapshot.FetchedAt).Max();
+        var lastFetch = _days.Values.Select(snapshot => (DateTimeOffset?)snapshot.FetchedAt)
+            .Concat(matchesToShow.Select(m => m.LastStatusFetchedAt)).Max();
         if (_lastSuccessfulDataFetch is { } liveFetch && (lastFetch == null || liveFetch > lastFetch.Value))
             lastFetch = liveFetch;
         // Don't replace a previously published board with blank data during startup.
@@ -455,6 +511,23 @@ public class LiveBoardBackgroundService(
         catch (Exception ex) { logger.LogDebug(ex, "Could not retire inactive match tabs."); }
     }
 
+    private async Task<DaySnapshot?> VerifyVisibleStatusesAsync(IVarzesh3LiveBoardService scraper, int offset, DateOnly startedDay, CancellationToken ct)
+    {
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(45));
+            var matches = await scraper.GetVisibleScoresAsync(offset, budget.Token).WaitAsync(budget.Token);
+            var fetched = DateTimeOffset.UtcNow;
+            return ToDate(fetched) == startedDay ? new DaySnapshot(fetched, matches) : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Visible calendar status verification failed; keeping last verified scores.");
+            return null;
+        }
+    }
+
     private async Task<DaySnapshot?> FetchLiveScoresAsync(IVarzesh3LiveBoardService scraper, CancellationToken ct)
     {
         try
@@ -509,6 +582,16 @@ public class LiveBoardBackgroundService(
     }
     internal static bool ShouldPollMatch(MatchDto match, DateTimeOffset now) => match.Status.IsInProgress()
         || match.Status == MatchStatus.Upcoming && match.StartUtc <= now && match.StartUtc >= now.AddHours(-4);
+
+    internal static bool NeedsStatusVerification(MatchDto match, DateTimeOffset now)
+    {
+        if (match.StartUtc > now || ToDate(match.StartUtc) < ToDate(now).AddDays(-1)) return false;
+        if (match.Status == MatchStatus.Upcoming || match.Status == MatchStatus.Unknown)
+            return now - match.StartUtc >= TimeSpan.FromMinutes(15);
+        return match.Status.IsInProgress() &&
+            (match.LastStatusFetchedAt == null || now - match.LastStatusFetchedAt.Value >= TimeSpan.FromMinutes(2)
+                || LiveBoardUpdates.IsLiveStatusStale(match, now));
+    }
 
     private bool HasLiveWork(DateTimeOffset now) => AllMatches(now).Any(m => ShouldPollMatch(m, now));
 

@@ -10,6 +10,7 @@ public interface IVarzesh3LiveBoardService
 {
     Task<List<MatchDto>> GetDayAsync(int offset, CancellationToken ct);
     Task<List<MatchDto>?> GetLiveScoresAsync(CancellationToken ct);
+    Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct);
     Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct);
     Task RetainLiveTabsAsync(IReadOnlySet<string> ids);
     Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct);
@@ -23,6 +24,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
     private IBrowserContext? _liveContext;
     private readonly object _apiCooldownGate = new();
     private DateTimeOffset _apiRetryAfter;
+    private DateTimeOffset _visibleRetryAfter;
     private bool ApiCoolingDown
     {
         get { lock (_apiCooldownGate) return DateTimeOffset.UtcNow < _apiRetryAfter; }
@@ -57,11 +59,33 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         return await GetDayViaPageAsync(label, endpoint, requested, ct);
     }
 
-    private async Task<List<MatchDto>> GetDayViaPageAsync(string label, string endpoint, DateOnly requested, CancellationToken ct)
+    // The visible calendar is an independent, low-frequency source of status confirmation.
+    public Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct)
     {
-        await using var context = await playwright.CreateContextAsync(ct);
-        var page = await context.NewPageAsync();
-        await page.GotoAsync(LiveScoreUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 15000 }).WaitAsync(ct);
+        var label = offset switch { -1 => "دیروز", 0 => "امروز", _ => throw new ArgumentOutOfRangeException(nameof(offset)) };
+        var requested = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset));
+        return GetDayViaPageAsync(label, offset == 0 ? "today" : "-1", requested, ct, statusOnly: true);
+    }
+
+    private async Task<List<MatchDto>> GetDayViaPageAsync(string label, string endpoint, DateOnly requested, CancellationToken ct, bool statusOnly = false)
+    {
+        lock (_apiCooldownGate)
+            if (DateTimeOffset.UtcNow < _visibleRetryAfter) throw new InvalidOperationException("Visible calendar requests are cooling down.");
+        await using var context = await playwright.CreateContextAsync(ct).WaitAsync(ct);
+        var page = await context.NewPageAsync().WaitAsync(ct);
+        var navigation = await page.GotoAsync(LiveScoreUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 15000 }).WaitAsync(ct);
+        if (navigation is { Status: 403 or 429 })
+        {
+            var retry = TimeSpan.FromMinutes(5);
+            if (navigation.Headers.TryGetValue("retry-after", out var header))
+            {
+                if (int.TryParse(header, out var seconds) && seconds > 300) retry = TimeSpan.FromSeconds(seconds);
+                else if (DateTimeOffset.TryParse(header, out var until) && until - DateTimeOffset.UtcNow > retry)
+                    retry = until - DateTimeOffset.UtcNow;
+            }
+            lock (_apiCooldownGate) _visibleRetryAfter = DateTimeOffset.UtcNow + retry;
+            throw new InvalidOperationException($"Visible calendar unavailable (HTTP {navigation.Status}).");
+        }
 
         // Restrict selection to the actual calendar control, not a news title or other text.
         var tab = page.Locator($"span[data-active]:text-is(\"{label}\")");
@@ -74,6 +98,12 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             {
                 // Capture the JSON naturally requested by the site's date switch;
                 // fall back to DOM extraction when the response is not available.
+                if (statusOnly)
+                {
+                    await tab.ClickAsync(new() { Timeout = 5000 }).WaitAsync(ct);
+                    await Task.Delay(1000, ct);
+                    continue;
+                }
                 var response = await page.RunAndWaitForResponseAsync(
                     () => tab.ClickAsync(new() { Timeout = 5000 }),
                     r => r.Ok && Uri.TryCreate(r.Url, UriKind.Absolute, out var uri)
@@ -109,7 +139,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             {
                 budget.Token.ThrowIfCancellationRequested();
                 var json = await page.EvaluateAsync<string>(CalendarScript).WaitAsync(budget.Token);
-                if (TryReadSelectedDay(json, label, requested, out var matches, out var signature))
+                if (TryReadSelectedDay(json, label, requested, out var matches, out var signature, statusOnly))
                 {
                     if (signature == previousSignature)
                         return matches;
@@ -223,7 +253,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
     }
 
     internal static bool TryReadSelectedDay(string json, string label, DateOnly requested,
-        out List<MatchDto> matches, out string signature)
+        out List<MatchDto> matches, out string signature, bool statusOnly = false)
     {
         matches = [];
         signature = "";
@@ -236,7 +266,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         var dated = new List<(CalendarRow Row, DateOnly Date)>();
         foreach (var row in observation.Rows)
         {
-            if (!TryStart(row.Date, "00:00", out var utc)) return false;
+            if (!TryStart(row.Date, "00:00", out var utc)) { if (statusOnly) continue; return false; }
             var date = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(utc).Date);
             if (date < requested || date > requested.AddDays(1)) return false;
             dated.Add((row, date));
@@ -252,7 +282,14 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             return false;
         try
         {
-            matches = ParseCalendarRows(sameDay);
+            if (statusOnly)
+            {
+                foreach (var row in sameDay)
+                    try { matches.AddRange(ParseCalendarRows([row])); } catch (InvalidDataException) { }
+                matches = matches.DistinctBy(m => m.SourceMatchId).ToList();
+                if (matches.Count == 0) return false;
+            }
+            else matches = ParseCalendarRows(sameDay);
         }
         catch (InvalidDataException)
         {
@@ -630,7 +667,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                     league: txt(league), order: leagues.indexOf(league), date, time: txt(status?.querySelector('time')),
                     home: txt(teams?.[0]?.querySelector('span')), away: txt(teams?.[2]?.querySelector('span')),
                     homeScore: txt(score?.[0]), awayScore: txt(score?.[2]),
-                    status: txt(status?.querySelector('time')?.nextElementSibling), url: a.href
+                    status: txt(status?.querySelector('time')?.nextElementSibling) || txt(status?.querySelector('[data-nosnippet]')) || status?.querySelector('img[alt]')?.alt || '', url: a.href
                 };
             });
             const active = [...document.querySelectorAll('span[data-active="true"]')]

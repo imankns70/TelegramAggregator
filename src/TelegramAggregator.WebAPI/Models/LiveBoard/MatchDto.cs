@@ -12,6 +12,7 @@ namespace TelegramAggregator.WebAPI.Models.LiveBoard
         public string AwayTeamFa { get; set; } = "";
         public DateTimeOffset StartUtc { get; set; }
         public MatchStatus Status { get; set; } = MatchStatus.Unknown;
+        public DateTimeOffset? LastStatusFetchedAt { get; set; }
         public DateTimeOffset? LastLiveProgressUtc { get; set; }
         public int? Minute { get; set; }
         public int? HomeScore { get; set; }

@@ -830,6 +830,14 @@ public class Program
         Check(Varzesh3LiveBoardService.ParseApiStatus("2", "نتیجه نهایی", true) == MatchStatus.Finished
             && Varzesh3LiveBoardService.ParseApiStatus("7", "زنده", true) == MatchStatus.Finished,
             "Explicit final result overrides stale live marker");
+        var overdue = new MatchDto { Status = MatchStatus.Upcoming, StartUtc = DateTimeOffset.Parse("2026-12-04T12:00:00Z") };
+        var recoveryTime = overdue.StartUtc.AddHours(6);
+        Check(LiveBoardBackgroundService.NeedsStatusVerification(overdue, recoveryTime) &&
+            !LiveBoardBackgroundService.ShouldPollMatch(overdue, recoveryTime),
+            "An old missed kickoff remains eligible for low-frequency status reconciliation");
+        overdue.Status = MatchStatus.Finished;
+        Check(!LiveBoardBackgroundService.NeedsStatusVerification(overdue, recoveryTime),
+            "Verified finished matches do not need periodic status reconciliation");
         var staleTime = DateTimeOffset.Parse("2026-12-04T16:50:00Z");
         var stalled = live.Copy();
         stalled.LastLiveProgressUtc = staleTime.AddMinutes(-10);
