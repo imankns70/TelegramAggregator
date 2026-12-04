@@ -92,7 +92,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 }
             }
 
-            AppendDay(0, "امروز", collapse: false);
+            AppendDay(0, "امروز", collapse: true);
             AppendDay(-1, "دیروز", collapse: true);
             AppendDay(1, "فردا", collapse: true);
             return html.ToString().TrimEnd();

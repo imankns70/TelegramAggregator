@@ -96,12 +96,13 @@ public class LiveBoardBackgroundService(
                 ToDate(m.StartUtc) == d.Date && m.Status.IsInProgress()))).ToList();
         var fetched = new ConcurrentDictionary<DateOnly, DaySnapshot>();
         var failed = new ConcurrentDictionary<int, byte>();
-        await Parallel.ForEachAsync(requests, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+        await Parallel.ForEachAsync(requests, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = ct },
             async (d, token) =>
             {
                 try
                 {
                     var fixtures = await scraper.GetDayAsync(d.Offset, token);
+                    logger.LogInformation("Varzesh3 calendar {Date} returned {Count} football matches.", d.Date, fixtures.Count);
                     var fetchedAt = DateTimeOffset.UtcNow;
                     if (ToDate(fetchedAt) != today)
                         return; // tabs changed date during the request
@@ -135,7 +136,7 @@ public class LiveBoardBackgroundService(
                 changed.Add(date);
             }
             if (failed.ContainsKey(offset)) _failedDays.Add(date);
-            var minutes = failed.ContainsKey(offset) ? 1 : offset == 0 ? Math.Max(1, settings.OfflineRefreshMinutes) : 15;
+            var minutes = failed.ContainsKey(offset) ? 1 : Math.Max(1, settings.OfflineRefreshMinutes);
             _nextRefresh[date] = now.AddMinutes(minutes);
         }
 
@@ -213,14 +214,14 @@ public class LiveBoardBackgroundService(
     }
 
     private static DateOnly ToDate(DateTimeOffset time) => DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(time).Date);
-    private static string SnapshotKey(DateOnly date) => $"varzesh3:snapshot:{date:yyyyMMdd}";
+    private static string SnapshotKey(DateOnly date) => $"varzesh3:snapshot:v2:{date:yyyyMMdd}";
     private IEnumerable<MatchDto> AllMatches(DateTimeOffset now)
     {
         var today = ToDate(now);
         return _days.SelectMany(x => x.Value.Matches.Select(m => (Date: x.Key, x.Value.FetchedAt, Match: m)))
-            .Where(x => ToDate(x.Match.StartUtc) >= today.AddDays(-1) && ToDate(x.Match.StartUtc) <= today.AddDays(1))
-            .OrderByDescending(x => x.Date == ToDate(x.Match.StartUtc))
-            .ThenByDescending(x => x.FetchedAt)
+            .Where(x => x.Date == ToDate(x.Match.StartUtc)
+                && x.Date >= today.AddDays(-1) && x.Date <= today.AddDays(1))
+            .OrderByDescending(x => x.FetchedAt)
             .Select(x => x.Match).DistinctBy(m => m.SourceMatchId);
     }
     private bool HasLiveWork(DateTimeOffset now) => AllMatches(now).Any(m => m.Status.IsInProgress() ||

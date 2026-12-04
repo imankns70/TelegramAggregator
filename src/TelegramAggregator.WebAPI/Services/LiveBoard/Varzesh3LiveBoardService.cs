@@ -20,33 +20,96 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
     public async Task<List<MatchDto>> GetDayAsync(int offset, CancellationToken ct)
     {
         var label = offset switch { -1 => "دیروز", 0 => "امروز", 1 => "فردا", _ => throw new ArgumentOutOfRangeException(nameof(offset)) };
+        var requested = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset));
         await using var context = await playwright.CreateContextAsync(ct);
         var page = await context.NewPageAsync();
         await page.GotoAsync(LiveScoreUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 15000 }).WaitAsync(ct);
-        var tab = page.GetByText(label, new() { Exact = true });
+
+        // Restrict selection to the actual calendar control, not a news title or other text.
+        var tab = page.Locator($"span[data-active]:text-is(\"{label}\")");
         await tab.WaitForAsync(new() { Timeout = 10000 }).WaitAsync(ct);
-        if (await tab.GetAttributeAsync("data-active") != "true")
+        // Next.js serves the initial page before the date control is hydrated. If the
+        // click has no effect, wait for the active attribute and retry once.
+        for (var attempt = 0; attempt < 2 && await tab.GetAttributeAsync("data-active").WaitAsync(ct) != "true"; attempt++)
+        {
             await tab.ClickAsync(new() { Timeout = 5000 }).WaitAsync(ct);
-
-        // A tab click clears the old fixtures while the new day is loading.
-        // Never replace a good snapshot with an unconfirmed empty or partial DOM.
-        var requested = LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset);
-        var persian = new PersianCalendar();
-        var expected = $"{persian.GetYear(requested):0000}/{persian.GetMonth(requested):00}/{persian.GetDayOfMonth(requested):00}";
-        await page.WaitForFunctionAsync("""
-            ([label, date]) => {
-                const active = [...document.querySelectorAll('[data-active="true"]')].some(e => e.textContent.trim() === label);
-                const norm = s => s.replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
-                const list = [...document.querySelectorAll('a[href*="/football/match/"]')];
-                const hasDate = [...document.querySelectorAll('span')].some(e=>norm(e.textContent.trim()) === date);
-                const anyMatch = document.querySelector('a[href*="/match/"]');
-                const empty = /هیچ بازی|مسابقه‌ای وجود ندارد|بازی‌ای وجود ندارد/.test(document.body.innerText);
-                return active && ((hasDate && (list.length > 0 || anyMatch)) || empty);
+            for (var poll = 0; poll < 12; poll++)
+            {
+                if (await tab.GetAttributeAsync("data-active").WaitAsync(ct) == "true") break;
+                await Task.Delay(250, ct);
             }
-            """, new[] { label, expected }, new() { Timeout = 12000 }).WaitAsync(ct);
+        }
+        if (await tab.GetAttributeAsync("data-active").WaitAsync(ct) != "true")
+            throw new InvalidDataException($"Varzesh3 did not activate calendar tab {label}.");
 
-        var json = await page.EvaluateAsync<string>(CalendarScript).WaitAsync(ct);
-        return ParseCalendar(json);
+        // The active tab changes before its fixtures arrive. Read the selected tab
+        // and dated fixtures atomically, require the requested date, and wait for
+        // two matching fixture lists rather than trusting a date anywhere on the page.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(25));
+        string? previousSignature = null;
+        try
+        {
+            while (true)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                var json = await page.EvaluateAsync<string>(CalendarScript).WaitAsync(budget.Token);
+                if (TryReadSelectedDay(json, label, requested, out var matches, out var signature))
+                {
+                    if (signature == previousSignature)
+                        return matches;
+                    previousSignature = signature;
+                }
+                else
+                    previousSignature = null;
+                await Task.Delay(500, budget.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new System.TimeoutException($"Varzesh3 calendar {label} did not finish loading for {requested:yyyy-MM-dd}.");
+        }
+    }
+
+    internal static bool TryReadSelectedDay(string json, string label, DateOnly requested,
+        out List<MatchDto> matches, out string signature)
+    {
+        matches = [];
+        signature = "";
+        var observation = JsonSerializer.Deserialize<CalendarObservation>(json, Json);
+        if (observation?.Active != label || observation.Rows == null || observation.DateHeaders == null)
+            return false;
+
+        // A tab may include some fixtures from the following civil date. A dated
+        // fixture from an earlier day is evidence that the old tab is still visible.
+        var dated = new List<(CalendarRow Row, DateOnly Date)>();
+        foreach (var row in observation.Rows)
+        {
+            if (!TryStart(row.Date, "00:00", out var utc)) return false;
+            var date = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(utc).Date);
+            if (date < requested || date > requested.AddDays(1)) return false;
+            dated.Add((row, date));
+        }
+        var sameDay = dated.Where(x => x.Date == requested).Select(x => x.Row).ToList();
+        var hasRequestedHeader = observation.DateHeaders.Any(header =>
+            TryStart(header, "00:00", out var utc)
+            && DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(utc).Date) == requested);
+        // Other sports can be present without a football fixture. Do not treat
+        // a transient blank list as a confirmed empty day.
+        if (sameDay.Count == 0 && !(hasRequestedHeader && observation.SportsMatchCount > 0)
+            && !(observation.Empty && observation.SportsMatchCount == 0 && observation.Rows.Count == 0))
+            return false;
+        try
+        {
+            matches = ParseCalendarRows(sameDay);
+        }
+        catch (InvalidDataException)
+        {
+            return false; // a partially rendered fixture must not replace the cache
+        }
+        signature = $"{observation.SportsMatchCount}:" + string.Join("|", matches
+            .Select(m => $"{m.SourceMatchId}:{m.StartUtc:O}"));
+        return true;
     }
 
     public async Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct)
@@ -68,6 +131,11 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
     internal static List<MatchDto> ParseCalendar(string json)
     {
         var rows = JsonSerializer.Deserialize<List<CalendarRow>>(json, Json) ?? throw new InvalidDataException("Invalid Varzesh3 calendar.");
+        return ParseCalendarRows(rows);
+    }
+
+    private static List<MatchDto> ParseCalendarRows(List<CalendarRow> rows)
+    {
         var result = new List<MatchDto>();
         foreach (var row in rows)
         {
@@ -77,7 +145,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
                 time = "00:00"; // date only; the formatter displays the postponed/cancelled state, not a kickoff time
             if (string.IsNullOrWhiteSpace(row.Id) || string.IsNullOrWhiteSpace(row.LeagueId) ||
                 string.IsNullOrWhiteSpace(row.Home) || string.IsNullOrWhiteSpace(row.Away) ||
-                string.IsNullOrWhiteSpace(row.League) || !TryStart(row.Date, time, out var start))
+                string.IsNullOrWhiteSpace(row.League) || string.IsNullOrWhiteSpace(row.Url) || !TryStart(row.Date, time, out var start))
                 throw new InvalidDataException("Unrecognized Varzesh3 fixture structure.");
             var match = new MatchDto
             {
@@ -197,6 +265,8 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
         _ => c
     }));
 
+    private sealed record CalendarObservation(string Active, List<CalendarRow> Rows,
+        string[] DateHeaders, int SportsMatchCount, bool Empty);
     private sealed record CalendarRow(string Id, string LeagueId, string League, int Order, string Date, string Time,
         string Home, string Away, string HomeScore, string AwayScore, string Status, string Url);
     private sealed record EventRow(string Type, string Side, string Player, string OtherPlayer, string Minute);
@@ -208,7 +278,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
             const txt = e => e?.textContent?.trim() || '';
             const dateOf = e => txt(e).match(/(?:[0-9۰-۹٠-٩]{4})\/[0-9۰-۹٠-٩]{1,2}\/[0-9۰-۹٠-٩]{1,2}/)?.[0] || '';
             const leagues = [...document.querySelectorAll('a[href*="/football/league/"]')];
-            return JSON.stringify([...document.querySelectorAll('a[href*="/football/match/"]')].map(a => {
+            const rows = [...document.querySelectorAll('a[href*="/football/match/"]')].map(a => {
                 const row = a.parentElement.parentElement;
                 const body = row.parentElement;
                 const header = body.previousElementSibling;
@@ -229,7 +299,17 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
                     homeScore: txt(score?.[0]), awayScore: txt(score?.[2]),
                     status: txt(status?.querySelector('time')?.nextElementSibling), url: a.href
                 };
-            }));
+            });
+            const active = [...document.querySelectorAll('span[data-active="true"]')]
+                .map(txt).find(t => ['دیروز','امروز','فردا'].includes(t)) || '';
+            const sportsMatchCount = document.querySelectorAll('a[href*="/match/"]').length;
+            const dateHeaders = [...document.querySelectorAll('span')]
+                .map(txt).filter(t => /^[0-9۰-۹٠-٩]{4}\/[0-9۰-۹٠-٩]{1,2}\/[0-9۰-۹٠-٩]{1,2}$/.test(t));
+            const calendarHeading = [...document.querySelectorAll('h1')].find(e => txt(e) === 'نتایج زنده');
+            const board = calendarHeading?.parentElement?.parentElement?.parentElement;
+            const empty = !!board && [...board.querySelectorAll('div,span,p')].some(e =>
+                !e.children.length && /^(هیچ (بازی|مسابقه)([‌ ]ای)? (وجود ندارد|ثبت نشده است|یافت نشد)|بازی[‌ ]ای وجود ندارد)[.!؟]?$/.test(txt(e)));
+            return JSON.stringify({ active, rows, dateHeaders, sportsMatchCount, empty });
         }
         """;
 

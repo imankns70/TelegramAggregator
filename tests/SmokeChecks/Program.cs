@@ -708,6 +708,33 @@ public class Program
                "home":"ذوب آهن","away":"استقلال","homeScore":"1","awayScore":"2","status":"نتیجه نهایی","url":"/football/match/486217/test"}
             ]
             """;
+        using var sampleRows = JsonDocument.Parse(calendar);
+        var rows = sampleRows.RootElement.EnumerateArray().ToArray();
+        string Observation(string active, JsonElement[] fixtures, string[] headers, bool empty = false) =>
+            JsonSerializer.Serialize(new { active, rows = fixtures, dateHeaders = headers,
+                sportsMatchCount = fixtures.Length, empty });
+        var todayDate = new DateOnly(2026, 12, 4);
+        var tomorrowDate = todayDate.AddDays(1);
+        var yesterdayDate = todayDate.AddDays(-1);
+        var todayObservation = Observation("امروز", [rows[0], rows[1]], ["1405/09/13", "1405/09/14"]);
+        Check(Varzesh3LiveBoardService.TryReadSelectedDay(todayObservation, "امروز", todayDate, out var todayRows, out _)
+            && todayRows.Count == 1 && todayRows[0].SourceMatchId == "v3:477534",
+            "The today tab cannot contaminate the tomorrow snapshot with its next-day fixtures");
+        var staleTomorrow = Observation("فردا", [rows[0], rows[1]], ["1405/09/13", "1405/09/14"]);
+        Check(!Varzesh3LiveBoardService.TryReadSelectedDay(staleTomorrow, "فردا", tomorrowDate, out _, out _),
+            "An active tomorrow label with stale today fixtures must not be accepted");
+        var loadedTomorrow = Observation("فردا", [rows[1]], ["1405/09/14"]);
+        Check(Varzesh3LiveBoardService.TryReadSelectedDay(loadedTomorrow, "فردا", tomorrowDate, out var tomorrowRows, out _)
+            && tomorrowRows.Count == 1 && tomorrowRows[0].SourceMatchId == "v3:477535",
+            "Tomorrow is read only from its independently confirmed date tab");
+        var loadedYesterday = Observation("دیروز", [rows[2]], ["1405/09/12"]);
+        Check(Varzesh3LiveBoardService.TryReadSelectedDay(loadedYesterday, "دیروز", yesterdayDate, out var yesterdayRows, out _)
+            && yesterdayRows.Count == 1 && yesterdayRows[0].Status == MatchStatus.Finished,
+            "Yesterday retains the confirmed final result");
+        Check(!Varzesh3LiveBoardService.TryReadSelectedDay(Observation("دیروز", [], []), "دیروز", yesterdayDate, out _, out _),
+            "An active but still loading blank tab is not an empty calendar");
+        Check(!Varzesh3LiveBoardService.TryReadSelectedDay(loadedTomorrow, "دیروز", yesterdayDate, out _, out _),
+            "A different active tab cannot be stored for the requested date");
         var matches = Varzesh3LiveBoardService.ParseCalendar(calendar);
         var live = matches[0];
         Check(matches.Count == 3 && live.SourceMatchId == "v3:477534" && live.SourceCompetitionId == "v3:64"
@@ -756,8 +783,8 @@ public class Program
         var board = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now, 10, new HashSet<int> { -1, 0, 1 });
         Check(!board.Contains("ورزش سه") && !board.Contains("━━━━━━━━━━━━") && board.Contains("<blockquote>")
             && board.Contains("اف سی توکیو"), "Single rich board preserves source names and Telegram quotes");
-        Check(board.Contains("بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
-            && board.Contains("<details><summary>📅 بازی‌های فردا"), "Yesterday and tomorrow are collapsible sections of one message");
+        Check(board.Contains("<details><summary>📅 بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
+            && board.Contains("<details><summary>📅 بازی‌های فردا"), "Today, yesterday and tomorrow are collapsible sections of one message");
         Check(allFixtures.All(m => board.Contains(m.HomeTeam) && board.Contains(m.AwayTeam))
             && System.Text.Encoding.UTF8.GetByteCount(board) <= 32768
             && !board.Contains("بازی دیگر در این پیام جا نشد"), "All 181 fixtures fit in the single rich board");
