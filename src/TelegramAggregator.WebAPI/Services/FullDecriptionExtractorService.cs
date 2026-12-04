@@ -32,24 +32,17 @@ namespace TelegramAggregator.WebAPI.Services
 
                     var host = new Uri(url).Host.ToLowerInvariant();
 
-                    await CleanPageAsync(page, host);
-
-                    string selector;
-                    if (host.Contains("khabarvarzeshi.com"))
-                        selector = await GetKhabarVarzeshiSelector(page);
-                    else
-                        selector = GetContentSelector(host);
-
-                    var rawText = await page.EvaluateAsync<string?>(@"selector => {
-                        const el = document.querySelector(selector);
-                        if (!el) return null;
-                        const hasVideo = el.querySelector('video, iframe[src*=""youtube""], div[class*=""video""]');
-                        if (hasVideo) {
-                            const p = el.querySelector('p');
-                            return p ? p.textContent : '';
-                        }
-                        return el.textContent;
-                    }", selector);
+                    // Prefer actual article paragraphs and structured articleBody over
+                    // the lead/summary. Never truncate an article just because an ad
+                    // or related item contains a video.
+                    string rawText = "";
+                    for (var attempt = 0; attempt < 3; attempt++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        rawText = await page.EvaluateAsync<string>(ArticleBodyScript, host).WaitAsync(ct);
+                        if (!string.IsNullOrWhiteSpace(rawText)) break;
+                        if (attempt < 2) await Task.Delay(750, ct);
+                    }
 
                     var text = NormalizeText(rawText ?? "");
 
@@ -75,110 +68,83 @@ namespace TelegramAggregator.WebAPI.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to extract description from {Url}", url);
-                return "[خطا در دریافت محتوا]";
+                return string.Empty;
             }
         }
 
-        private string GetContentSelector(string host)
-        {
-            return host switch
-            {
-                var h when NewsUrl.IsVarzesh3Host(h) => "div.news-body, div.news-text, div.newsPage, article",
-
-                var h when h.Contains("tarafdari.com") =>
-                    "div.node-content, div.field--name-body, div.field-items, div.field-item, article",
-
-                _ =>
-                    "article, [itemprop='articleBody'], div.news-content, div.body-content, " +
-                    "div.content-body, div.post-body, div.entry-content, div.article-body"
-            };
-        }
-
-        private async Task<string> GetKhabarVarzeshiSelector(IPage page)
-        {
-            var candidates = new[]
-            {
-                "div.news-content",
-                "div.body-content",
-                "div.content-body",
-                "div.post-content",
-                "article div.content, article div.body",
-                "[itemprop='articleBody']",
-                "article"
-            };
-
-            foreach (var sel in candidates)
-            {
-                var node = await page.QuerySelectorAsync(sel);
-                if (node != null)
-                {
-                    var text = await node.TextContentAsync();
-                    if (text?.Trim().Length > 150) return sel;
+        private const string ArticleBodyScript = """
+            host => {
+                const selectors = [
+                    '[itemprop="articleBody"]', '.item-body', '.article-body',
+                    '.news-body', '.news-text', '.body-content', '.content-body',
+                    '.entry-content', '.post-body', '.post-content', '.article-content',
+                    '.field--name-body', '.field-name-body',
+                    'div[class*="style_body__"] div[class*="style_content__"]'
+                ];
+                const broad = ['article .field-items', '.node-content', '.news-content',
+                    'article .body', 'article .content', 'article', '.newsPage'];
+                const omit = 'script,style,nav,header,footer,aside,form,noscript,iframe,svg,video,' +
+                    'h1,.lead,.summary,.intro,.news-lead,.news-summary,[itemprop="description"],' +
+                    '.advertisement,.advert,.ads,.ad,.banner,.share,.social,.related,.tags,' +
+                    '.comments,.comment-list,.author,.node__meta,[id*="comments"]';
+                const comparable = value => (value || '').replace(/[\s\p{P}\p{S}\u200C]+/gu, '');
+                const summaries = [...document.querySelectorAll('meta[name="description"],meta[property="og:description"]')]
+                    .map(el => comparable(el.getAttribute('content'))).filter(Boolean);
+                const candidates = [];
+                function add(text, priority) {
+                    const cleaned = (text || '').trim();
+                    const normalized = comparable(cleaned);
+                    if (normalized.length < 25 || summaries.some(summary => summary.includes(normalized))) return;
+                    candidates.push({ text: cleaned, priority, length: normalized.length });
                 }
+                function read(element) {
+                    const copy = element.cloneNode(true);
+                    copy.querySelectorAll(omit).forEach(e => e.remove());
+                    const paragraphs = [...copy.querySelectorAll('p,h2,h3,li,blockquote')]
+                        .filter(e => !e.closest('p') || e.tagName === 'P')
+                        .filter(e => !e.querySelector('p,h2,h3,li,blockquote'))
+                        .map(e => e.textContent.trim()).filter(Boolean);
+                    if (paragraphs.length) return [...new Set(paragraphs)].join('\n\n');
+                    copy.querySelectorAll('br').forEach(e => e.replaceWith('\n'));
+                    return copy.textContent.trim();
+                }
+                // Read JSON-LD before removing any scripts; articleBody is often the
+                // cleanest full-text representation supplied by the publisher.
+                function visit(value) {
+                    if (!value || typeof value !== 'object') return;
+                    if (typeof value.articleBody === 'string') {
+                        const container = document.createElement('div');
+                        container.innerHTML = value.articleBody;
+                        add(read(container), 2);
+                    }
+                    if (Array.isArray(value)) value.forEach(visit);
+                    else if (value['@graph']) visit(value['@graph']);
+                }
+                for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+                    try { visit(JSON.parse(script.textContent)); } catch {}
+                }
+                for (const selector of selectors)
+                    for (const el of document.querySelectorAll(selector)) add(read(el), 2);
+                // Only fall back to the enclosing article if no explicit body exists.
+                if (!candidates.length) {
+                    for (const selector of broad)
+                        for (const el of document.querySelectorAll(selector)) add(read(el), 1);
+                }
+                candidates.sort((a,b) => b.priority - a.priority || b.length - a.length);
+                return candidates[0]?.text || '';
             }
-
-            return "article, div.content";
-        }
-
-        private async Task CleanPageAsync(IPage page, string host)
-        {
-            await page.EvaluateAsync(@"() => {
-                const tags = ['script', 'style', 'nav', 'header', 'footer', 'aside', 'form', 'noscript', 'iframe', 'svg'];
-                tags.forEach(tag => document.querySelectorAll(tag).forEach(e => e.remove()));
-
-                document.querySelectorAll('[class~=""ad""], [class~=""ads""], [class*=""banner""], [class*=""advert""]').forEach(e => e.remove());
-                document.querySelectorAll('[id^=""ad-""], [id*=""banner""]').forEach(e => e.remove());
-                document.querySelectorAll('div[class*=""share""], div[class*=""social""]').forEach(e => e.remove());
-                document.querySelectorAll('div[class*=""related""], div[class*=""tag""]').forEach(e => e.remove());
-            }");
-
-            if (host.Contains("tarafdari.com"))
-            {
-                await page.EvaluateAsync(@"() => {
-                    const title = document.querySelector('h1.node__title, h1.title');
-                    if (title) title.remove();
-
-                    document.querySelectorAll(
-                        'div[class*=""node__meta""], div[class*=""author""], div[class*=""submitted""], ' +
-                        'div[class*=""meta""], div[class*=""stats""]'
-                    ).forEach(e => e.remove());
-
-                    document.querySelectorAll('*').forEach(el => {
-                        const t = el.textContent?.trim() || '';
-                        if (t.length < 100 && (t.includes('مشاهده') || t.includes('دیدگاه'))) {
-                            el.remove();
-                        }
-                    });
-                }");
-            }
-
-            if (host.Contains("khabarvarzeshi.com"))
-            {
-                await page.EvaluateAsync(@"() => {
-                    document.querySelectorAll(
-                        'div[class*=""author""], div[class*=""meta""], div[class*=""time""], div[class*=""share""]'
-                    ).forEach(e => e.remove());
-                }");
-            }
-        }
+            """;
 
         private string NormalizeText(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return string.Empty;
 
             text = WebUtility.HtmlDecode(text)
-                             .Replace("\t", " ")
-                             .Replace("\u200C", " ")
-                             .Replace("\u200B", "")
-                             .Replace(" ", " ")
-                             .Trim();
-
-            text = Regex.Replace(text, @"^\|+\s*", "");
-            text = Regex.Replace(text, @"\s{2,}", " ");
+                .Replace("\u200B", "").Trim();
 
             var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                            .Select(l => l.Trim())
-                            .Where(l => l.Length > 3);
+                .Select(l => Regex.Replace(l.Trim(), @"[ \t]+", " "))
+                .Where(l => l.Length > 3);
 
             return string.Join("\n\n", lines).Trim();
         }
@@ -193,9 +159,9 @@ namespace TelegramAggregator.WebAPI.Services
             text = Regex.Replace(text, @"تبدیل\s*،?\s*\d+\s*هزار\s*تومان.*", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
             text = Regex.Replace(text, @"\d+\s*(مشاهده|دیدگاه).*?$", "", RegexOptions.IgnoreCase | RegexOptions.Multiline);
             text = Regex.Replace(text, @"https?://[^\s]+", "");
-            text = Regex.Replace(text, @"[\u200B-\u200D\uFEFF\u2066-\u2069\u202A-\u202E]", "");
+            text = Regex.Replace(text, @"[\u200B\u200D\uFEFF\u2066-\u2069\u202A-\u202E]", "");
             text = Regex.Replace(text, @"(\u200C)+", "\u200C");
-            text = Regex.Replace(text, @"[\u200C\s]{2,}", " ");
+            text = Regex.Replace(text, @"[ \t]{2,}", " ");
 
             return text.Trim();
         }
@@ -210,9 +176,9 @@ namespace TelegramAggregator.WebAPI.Services
 
         private static string CleanKhabarVarzeshiText(string text)
         {
-            int moreIndex = text.IndexOf("بیشتر بخوانید:", StringComparison.OrdinalIgnoreCase);
-            if (moreIndex >= 0)
-                text = text.Substring(0, moreIndex).Trim();
+            // Related-news links may be inserted in the middle of the article.
+            // Remove only the related line, never every paragraph after it.
+            text = Regex.Replace(text, @"^\s*بیشتر بخوانید\s*[:：].*$", "", RegexOptions.Multiline);
 
             text = Regex.Replace(text, @"@\w+|#\w+", " ", RegexOptions.IgnoreCase);
             text = Regex.Replace(text, @"^\s*\d+\s*(مشاهده|دیدگاه|نفر|بار|بازدید)[^\n]*$\n?", "", RegexOptions.IgnoreCase | RegexOptions.Multiline);

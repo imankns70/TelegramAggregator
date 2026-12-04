@@ -73,12 +73,9 @@ public static class CaptionMakerExtension
 
         var summary = WithoutRepeatedOpening(CleanText(item.ShortDescription), title);
         var body = GetBody(item.FullDescription, CleanBodyText(title));
-        var hasDetails = body.Length > BodyPreviewLength;
-        var preview = WithoutRepeatedOpening(body, CleanBodyText(summary));
-        if (hasDetails)
-        {
-            preview = summary.Length == 0 ? body[..FindBreak(body, BodyPreviewLength)].TrimEnd() : "";
-        }
+        var hasDetails = body.Length > 0;
+        var preview = summary.Length == 0 && body.Length > BodyPreviewLength
+            ? body[..FindBreak(body, BodyPreviewLength)].TrimEnd() : "";
 
         title = Shorten(title, 180);
         summary = Shorten(summary, 260);
@@ -111,6 +108,28 @@ public static class CaptionMakerExtension
         }
 
         return string.Join('\n', sections);
+    }
+
+    /// <summary>Rejects missing, failed or summary-only article extraction before publication.</summary>
+    public static bool HasFullBody(News item) => HasFullBody(item.FullDescription, item.Title, item.ShortDescription);
+
+    public static bool HasFullBody(string? fullDescription, string? title, string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(fullDescription) || fullDescription.Contains("خطا در دریافت محتوا"))
+            return false;
+        var body = GetBody(fullDescription, CleanBodyText(title ?? ""));
+        var cleanSummary = CleanBodyText(summary ?? "");
+        static string Comparable(string value) => Regex.Replace(value.ToLowerInvariant()
+            .Replace('ي', 'ی').Replace('ك', 'ک'), @"[^\p{L}\p{M}\p{N}]+", "");
+        var content = Comparable(body);
+        var excerpt = Comparable(cleanSummary);
+        if (Encoding.UTF8.GetByteCount(body) > MaxRichTextBytes - 2048) return false;
+        if (content.Length < 25 || (excerpt.Length > 0 && excerpt.Contains(content, StringComparison.Ordinal)))
+            return false;
+        if (excerpt.Length > 0 && content.StartsWith(excerpt, StringComparison.Ordinal)
+            && content.Length - excerpt.Length < 20)
+            return false;
+        return true;
     }
 
     public static string GetPlainText(News item)

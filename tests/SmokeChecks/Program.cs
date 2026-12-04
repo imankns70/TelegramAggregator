@@ -255,8 +255,23 @@ public class Program
             Title = "نتیجهٔ بازی",
             FullDescription = "به گزارش ایرنا، سپاهان پیروز شد."
         });
-        Check(WebUtility.HtmlDecode(shortBody).Contains("<p>سپاهان پیروز شد.</p>"),
-            "A short full text is cleaned before display");
+        Check(WebUtility.HtmlDecode(shortBody).Contains("<details><summary>🔹 متن کامل خبر</summary><p>سپاهان پیروز شد.</p></details>"),
+            "Even a short full article is shown in the expandable full-text section");
+        var excerptOnly = new News
+        {
+            Title = "نتیجه مسابقه",
+            ShortDescription = "تیم سپاهان در مسابقه امروز به پیروزی رسید.",
+            FullDescription = "<p>به گزارش طرفداری، تیم سپاهان در مسابقه امروز به پیروزی رسید.</p>"
+        };
+        Check(!CaptionMakerExtension.HasFullBody(excerptOnly), "A repeated RSS excerpt is not a full article");
+        excerptOnly.FullDescription = "";
+        Check(!CaptionMakerExtension.HasFullBody(excerptOnly), "Missing extraction cannot be published");
+        excerptOnly.FullDescription = "[خطا در دریافت محتوا]";
+        Check(!CaptionMakerExtension.HasFullBody(excerptOnly), "Extraction failures are not news bodies");
+        excerptOnly.FullDescription = "تیم سپاهان در مسابقه امروز به پیروزی رسید.\n\nگل تعیین‌کننده در نیمه دوم به ثمر رسید و سرمربی تیم از عملکرد بازیکنان رضایت داشت.";
+        Check(CaptionMakerExtension.HasFullBody(excerptOnly)
+            && WebUtility.HtmlDecode(CaptionMakerExtension.GetRichHtml(excerptOnly)).Contains("گل تعیین‌کننده"), 
+            "A complete article with independent detail is accepted and rendered");
         Check(decodedCaption.StartsWith("<p><b>⚽ قرعه‌کشی لیگ قهرمانان</b></p>"), "Headline uses bold body-size text");
         foreach (var (score, emoji) in new[] { (99, "⚽"), (100, "⭐"), (149, "⭐"), (150, "⚡"), (199, "⚡"), (200, "🔥"), (201, "🔥") })
         {

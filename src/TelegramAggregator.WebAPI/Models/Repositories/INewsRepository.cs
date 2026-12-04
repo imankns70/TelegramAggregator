@@ -10,6 +10,7 @@ namespace TelegramAggregator.WebAPI.Data.Repositories
         Task<News> GetByIdAsync(long id, CancellationToken ct); 
         Task PublishedAsync(News newsItem, CancellationToken ct);
         Task PenalizeFailedSendAsync(News news, CancellationToken ct);
+        Task DeferIncompleteNewsAsync(News news, CancellationToken ct);
         Task ReceiveRangeAsync(List<NewsItem> newsItems, CancellationToken ct);
         Task ProcessNewsAsync(List<NewsItem> newsItems, FootbalForiSettings footbalForiSettings, CancellationToken ct);
         Task<News> GetBestNews(CancellationToken ct);

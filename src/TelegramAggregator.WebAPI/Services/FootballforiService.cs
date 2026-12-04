@@ -141,9 +141,49 @@ namespace TelegramAggregator.WebAPI.Services
         }
         private async Task<bool> TrySendToTelegramAsync(News item, long channelId, CancellationToken ct)
         {
+            var isFootball360 = item.SportSourceId == SportSourceEnumeration.Football360.Id;
+
+            // Publishing requires the full article, not the RSS excerpt. Preserve
+            // a previously verified body if a fresh extraction fails.
+            if (!CaptionMakerExtension.HasFullBody(item))
+            {
+                try
+                {
+                    var description = isFootball360
+                        ? await _football360ScraperService.GetFullDescriptionAsync(item.Link, ct)
+                        : await _fullDecriptionExtractor.GetFullDescriptionAsync(item.Link, ct);
+                    if (CaptionMakerExtension.HasFullBody(description, item.Title, item.ShortDescription))
+                        item.FullDescription = description;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Full description extraction failed for news {NewsId}", item.Id);
+                }
+            }
+
+            if (isFootball360 && !CaptionMakerExtension.HasFullBody(item))
+            {
+                try
+                {
+                    var fallback = await _fullDecriptionExtractor.GetFullDescriptionAsync(item.Link, ct);
+                    if (CaptionMakerExtension.HasFullBody(fallback, item.Title, item.ShortDescription))
+                        item.FullDescription = fallback;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Fallback article extraction failed for news {NewsId}", item.Id);
+                }
+            }
+
+            if (!CaptionMakerExtension.HasFullBody(item))
+            {
+                _logger.LogWarning("News {NewsId} deferred because the full article body is missing or incomplete.", item.Id);
+                await _newsRepository.DeferIncompleteNewsAsync(item, ct);
+                return false;
+            }
+
             string imageUrlText = null;
             var hasVideo = true;
-            var isFootball360 = item.SportSourceId == SportSourceEnumeration.Football360.Id;
             try
             {
                 imageUrlText = await _imageExtractor.ExtractMainImageAsync(item.Link, ct);
@@ -159,19 +199,6 @@ namespace TelegramAggregator.WebAPI.Services
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Video detection failed for news {NewsId}; using text", item.Id);
-            }
-            try
-            {
-                var description = isFootball360
-                    ? await _football360ScraperService.GetFullDescriptionAsync(item.Link, ct)
-                    : await _fullDecriptionExtractor.GetFullDescriptionAsync(item.Link, ct);
-                if (!string.IsNullOrWhiteSpace(description)
-                    && !description.Contains("خطا در دریافت محتوا"))
-                    item.FullDescription = description;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                _logger.LogWarning(ex, "Full description failed for news {NewsId}; using stored text", item.Id);
             }
 
             var hasImage = Uri.TryCreate(imageUrlText, UriKind.Absolute, out var imageUrl)
@@ -196,30 +223,16 @@ namespace TelegramAggregator.WebAPI.Services
                 {
                     await bot.SendRichMessage(chatId: channelId, richMessage: richMessage, cancellationToken: ct);
                 }
-                catch (ApiRequestException ex) when (ex.ErrorCode == 400 && !ct.IsCancellationRequested)
+                catch (ApiRequestException ex) when (ex.ErrorCode == 400 && item.ImageUrl is not null && !ct.IsCancellationRequested)
                 {
-                    if (item.ImageUrl is not null)
+                    _logger.LogWarning(ex, "Rich image send failed for news {NewsId}; retrying without image", item.Id);
+                    // Preserve the full expandable article; never fall back to a
+                    // truncated or summary-only Telegram text message.
+                    await bot.SendRichMessage(chatId: channelId, richMessage: new InputRichMessage
                     {
-                        _logger.LogWarning(ex, "Rich image send failed for news {NewsId}; retrying without image", item.Id);
-                        try
-                        {
-                            await bot.SendRichMessage(chatId: channelId, richMessage: new InputRichMessage
-                            {
-                                Html = item.Caption,
-                                IsRtl = true
-                            }, cancellationToken: ct);
-                        }
-                        catch (ApiRequestException retryEx) when (retryEx.ErrorCode == 400 && !ct.IsCancellationRequested)
-                        {
-                            _logger.LogWarning(retryEx, "Text-only rich send failed for news {NewsId}; retrying as plain text", item.Id);
-                            await bot.SendMessage(channelId, CaptionMakerExtension.GetPlainText(item), cancellationToken: ct);
-                        }
-                    }
-                    else
-                    {
-                        _logger.LogWarning(ex, "Rich send failed for news {NewsId}; retrying as plain text", item.Id);
-                        await bot.SendMessage(channelId, CaptionMakerExtension.GetPlainText(item), cancellationToken: ct);
-                    }
+                        Html = item.Caption,
+                        IsRtl = true
+                    }, cancellationToken: ct);
                 }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)

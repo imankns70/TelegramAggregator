@@ -11,6 +11,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 {
     public class NewsRepository : INewsRepository
     {
+        private const string IncompleteBodyReason = "متن کامل خبر در دسترس نبود؛ تلاش مجدد";
         private readonly TelegramAggregatorContext _context;
         private readonly ILogger<NewsRepository> _logger;
         public NewsRepository(TelegramAggregatorContext context, ILogger<NewsRepository> logger)
@@ -139,8 +140,11 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         }
         public async Task<News> GetBestNews(CancellationToken ct)
         {
+            var now = DateTimeOffset.UtcNow;
+            var retryAfter = now.AddMinutes(-10);
             var best = await NewsQueueOrder.ByPriority(GetAll()
-                    .Include(n => n.Histories), DateTimeOffset.UtcNow)
+                    .Include(n => n.Histories)
+                    .Where(n => !n.Histories.Any(h => h.Reason == IncompleteBodyReason && h.InsertDate >= retryAfter)), now)
                 .FirstOrDefaultAsync(ct);
             if (best is not null)
                 _logger.LogInformation("Selected highest queued score | NewsId={NewsId} Score={Score}",
@@ -160,6 +164,18 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 InsertDate = now
             });
 
+            await _context.SaveChangesAsync(ct);
+        }
+
+        public async Task DeferIncompleteNewsAsync(News news, CancellationToken ct)
+        {
+            // Keep the article queued for retry without blocking other ready news.
+            news.Histories.Add(new NewsHistory
+            {
+                NewsStatusId = StatusEnumeration.InQueue.Id,
+                InsertDate = DateTimeOffset.UtcNow,
+                Reason = IncompleteBodyReason
+            });
             await _context.SaveChangesAsync(ct);
         }
 
