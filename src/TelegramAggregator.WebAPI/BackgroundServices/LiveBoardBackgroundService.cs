@@ -72,8 +72,14 @@ public class LiveBoardBackgroundService(
             if ((_calendarTasks.Count > 0 || _detailTasks.Count > 0 || _statisticsTasks.Count > 0 || _liveScoresTask != null) && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
+            if (HasLiveWork(now) && _liveScoresTask == null)
+            {
+                var scoreDelay = _liveScoresAttempted + liveInterval - now;
+                if (scoreDelay < delay) delay = scoreDelay;
+            }
+            var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
             var nextDetail = AllMatches(now).Where(m => ShouldPollMatch(m, now) && !_detailTasks.ContainsKey(m.SourceMatchId))
-                .Select(m => (TimeSpan?)(_detailAttempted.GetValueOrDefault(m.SourceMatchId) + liveInterval - now)).Min();
+                .Select(m => (TimeSpan?)(_detailAttempted.GetValueOrDefault(m.SourceMatchId) + detailInterval - now)).Min();
             if (nextDetail is { } detailDelay && detailDelay < delay)
                 delay = detailDelay;
             var toMidnight = LiveBoardMatchDay.GetCalendarUtcBounds(now).End - now;
@@ -221,7 +227,8 @@ public class LiveBoardBackgroundService(
                 && !LiveBoardUpdates.IsEarlierMatchState(update, prior)
                 && !(update.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown))
             {
-                if (_apiSuccess.TryGetValue(id, out var scoreAt) && now - scoreAt < interval + interval)
+                if (_apiSuccess.TryGetValue(id, out var scoreAt) && now - scoreAt < interval + interval
+                    && !(update.Status != prior.Status && update.Status is MatchStatus.Halftime or MatchStatus.Finished))
                 {
                     // The aggregate score feed owns the fast scoreboard; details only enrich it.
                     var enriched = prior.Copy();
@@ -250,6 +257,7 @@ public class LiveBoardBackgroundService(
                 detailed[id] = copy;
             }
         }
+        var detailIntervalForEvents = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds) * 2);
         // Browser observations never delay or overwrite a fresh API score.
         foreach (var (id, task) in _statisticsTasks.Where(x => x.Value.IsCompleted).ToList())
         {
@@ -267,12 +275,13 @@ public class LiveBoardBackgroundService(
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
                 RecordSuccessfulFetch(result.FetchedAt);
             }
-            else if ((!_eventApiSuccess.TryGetValue(id, out var eventAt) || now - eventAt >= interval + interval)
-                && pageMatch.HasDetailedEvents && pageMatch.HomeScore == prior.HomeScore && pageMatch.AwayScore == prior.AwayScore
-                && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior))
+            else if (pageMatch.HasDetailedEvents && pageMatch.HomeScore == prior.HomeScore && pageMatch.AwayScore == prior.AwayScore)
             {
-                merged.Events = prior.Events.Where(e => e.Type == "status")
-                    .Concat(pageMatch.Events.Where(e => e.Type != "status")).ToList();
+                // Even when API state is fresher, DOM can supply missing names/assists.
+                // Keep API events and only enrich matching events from an older page.
+                var allowNew = (!_eventApiSuccess.TryGetValue(id, out var eventAt) || now - eventAt >= detailIntervalForEvents)
+                    && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior);
+                merged.Events = LiveBoardUpdates.MergeSupplementaryEvents(prior.Events, pageMatch.Events, allowNew);
                 merged.HasDetailedEvents = true;
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
             }
@@ -290,7 +299,7 @@ public class LiveBoardBackgroundService(
 
         // Probe scheduled matches at kickoff until their live state is confirmed.
         // Never poll future fixtures or finished matches as part of the live loop.
-        var detailInterval = TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds));
+        var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
         var candidates = AllMatches(now).Where(m => ShouldPollMatch(m, now))
             .OrderBy(m => _detailAttempted.GetValueOrDefault(m.SourceMatchId)).ToList();
         var activeDetailIds = candidates.Select(m => m.SourceMatchId).ToHashSet();
@@ -314,7 +323,7 @@ public class LiveBoardBackgroundService(
         {
             if (_statisticsTasks.Count >= 4) break;
             if (_statisticsTasks.ContainsKey(match.SourceMatchId)) continue;
-            if (_statisticsAttempted.TryGetValue(match.SourceMatchId, out var attempt) && now - attempt < detailInterval) continue;
+            if (_statisticsAttempted.TryGetValue(match.SourceMatchId, out var attempt) && now - attempt < interval) continue;
             _statisticsAttempted[match.SourceMatchId] = now;
             _statisticsTasks[match.SourceMatchId] = FetchStatisticsAsync(scraper, match, ct);
         }

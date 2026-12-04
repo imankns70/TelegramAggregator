@@ -21,6 +21,23 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
     private readonly SemaphoreSlim _tabsGate = new(1);
     private readonly Dictionary<string, IPage> _tabs = new();
     private IBrowserContext? _liveContext;
+    private readonly object _apiCooldownGate = new();
+    private DateTimeOffset _apiRetryAfter;
+    private bool ApiCoolingDown
+    {
+        get { lock (_apiCooldownGate) return DateTimeOffset.UtcNow < _apiRetryAfter; }
+    }
+
+    private void PauseApi(TimeSpan delay, int status)
+    {
+        lock (_apiCooldownGate)
+        {
+            var until = DateTimeOffset.UtcNow + delay;
+            if (until <= _apiRetryAfter) return;
+            _apiRetryAfter = until;
+            logger.LogWarning("Varzesh3 API HTTP {Status}; suspending API requests until {RetryAt:O}.", status, until);
+        }
+    }
     private const string MatchApi = "https://web-api.varzesh3.com/v2.0/football/matches/";
     private const string LiveScoreUrl = "https://www.varzesh3.ir/livescore";
     private const string PublicCalendarApi = "https://web-api.varzesh3.com/v2.0/livescore/";
@@ -31,24 +48,12 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         var label = offset switch { -1 => "دیروز", 0 => "امروز", 1 => "فردا", _ => throw new ArgumentOutOfRangeException(nameof(offset)) };
         var requested = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset));
         var endpoint = offset == 0 ? "today" : offset.ToString(CultureInfo.InvariantCulture);
-        // Prefer the public JSON calendar. A separate bounded request per day is
-        // much cheaper than starting Chromium and waiting for a date tab to hydrate.
-        try
-        {
-            using var client = clients.CreateClient("Varzesh3Calendar");
-            using var request = new HttpRequestMessage(HttpMethod.Get, PublicCalendarApi + endpoint);
-            request.Headers.Accept.ParseAdd("application/json");
-            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-            using var response = await client.SendAsync(request, ct);
-            if (response.IsSuccessStatusCode &&
-                TryParseApiCalendar(await response.Content.ReadAsStringAsync(ct), requested, out var direct) && direct.Count > 0)
-                return direct;
-            logger.LogWarning("Varzesh3 JSON calendar {Date} did not return a validated day (HTTP {Status}).", requested, response.StatusCode);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            logger.LogWarning(ex, "Varzesh3 JSON calendar {Date} unavailable; using the visible calendar.", requested);
-        }
+        var json = await GetJsonAsync(PublicCalendarApi + endpoint, ct);
+        if (json != null && TryParseApiCalendar(json, requested, out var direct) && direct.Count > 0)
+            return direct;
+        if (ApiCoolingDown)
+            throw new InvalidOperationException("Varzesh3 API is temporarily unavailable; calendar refresh deferred.");
+        logger.LogWarning("Varzesh3 JSON calendar {Date} did not return a validated day.", requested);
         return await GetDayViaPageAsync(label, endpoint, requested, ct);
     }
 
@@ -269,6 +274,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
 
     private async Task<string?> GetJsonAsync(string url, CancellationToken ct)
     {
+        if (ApiCoolingDown) return null;
         try
         {
             using var client = clients.CreateClient("Varzesh3Calendar");
@@ -276,11 +282,22 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             request.Headers.Accept.ParseAdd("application/json");
             request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
             using var response = await client.SendAsync(request, ct);
-            return response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync(ct) : null;
+            if (response.IsSuccessStatusCode) return await response.Content.ReadAsStringAsync(ct);
+            var code = (int)response.StatusCode;
+            logger.LogWarning("Varzesh3 API returned HTTP {Status} for {Path}.", code, new Uri(url).AbsolutePath);
+            if (code is 429 or 403)
+            {
+                var retry = response.Headers.RetryAfter;
+                var delay = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(5));
+                PauseApi(delay > TimeSpan.FromMinutes(5) ? delay : TimeSpan.FromMinutes(5), code);
+            }
+            else if (code >= 500) PauseApi(TimeSpan.FromSeconds(60), code);
+            return null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogDebug(ex, "Varzesh3 JSON request unavailable.");
+            logger.LogWarning(ex, "Varzesh3 JSON request unavailable.");
+            PauseApi(TimeSpan.FromSeconds(30), 0);
             return null;
         }
     }
@@ -352,7 +369,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                     current.Events.Add(new MatchEvent
                     {
                         Type = type, Team = side == "0" ? prior.HomeTeam : prior.AwayTeam,
-                        Player = player, OtherPlayer = type == "substitution" ? Value(e, "outgoingPlayerName") : "",
+                        Player = player, OtherPlayer = type switch { "substitution" => Value(e, "outgoingPlayerName"), "goal" => Value(e, "assisterName"), _ => "" },
                         Minute = m, ExtraMinute = minute.Groups[2].Success ? minute.Groups[2].Value : null
                     });
                 }
@@ -532,7 +549,10 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         var s = Digits(value).Trim();
         if (s.Contains("لغو")) return MatchStatus.Cancelled;
         if (s.Contains("تعویق")) return MatchStatus.Postponed;
-        if (s.Contains("بین دو نیمه") || s.Contains("استراحت") || s.Contains("نیمه اول به پایان") || s.Contains("پایان نیمه")) return MatchStatus.Halftime;
+        s = s.Replace('\u200c', ' ').Replace('ي', 'ی').Replace('ك', 'ک');
+        if (s.Contains("بین دو نیمه") || s.Contains("استراحت") || s.Contains("نیمه اول به پایان") ||
+            s.Contains("پایان نیمه اول") || s == "پایان نیمه" || s.Contains("پایان نیمه نخست")) return MatchStatus.Halftime;
+        if (s.Contains("پایان نیمه دوم")) return MatchStatus.Finished;
         if (s.Contains("نتیجه نهایی") || s.Contains("پایان")) return MatchStatus.Finished;
         if (s.Contains("ضربات پنالتی")) return MatchStatus.PenaltyShootout;
         if (s.Contains("وقت اضافه")) return MatchStatus.ExtraTime;
@@ -543,7 +563,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
 
     private static void SetMinute(MatchDto match, string? value)
     {
-        if (!match.Status.IsInProgress()) return;
+        if (!match.Status.IsInProgress() || match.Status == MatchStatus.Halftime) return;
         var minute = Regex.Match(Digits(value), @"^\s*(\d+)(?:\+(\d+))?['′]?");
         if (!minute.Success || !int.TryParse(minute.Groups[1].Value, out var m)) return;
         match.Minute = m;

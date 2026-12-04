@@ -259,12 +259,12 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var marker = highlighted ? "✨ " : "";
         var text = new StringBuilder($"<blockquote>{RightToLeft}{marker}<b>{home} {FormatScore(match)} {away}</b>");
         text.AppendLine();
-        text.AppendLine($"{RightToLeft}🔴 {FormatTimePart(match)}");
+        text.AppendLine($"{RightToLeft}⏱️ {FormatTimePart(match)}");
 
         if (highlighted)
-            AppendHighlights(text, match);
+            AppendHighlights(text, match, withEvents, keyEventsOnly);
         if (withEvents)
-            AppendEvents(text, match, home, keyEventsOnly);
+            AppendEvents(text, match, home, keyEventsOnly, highlighted);
         if (withStatistics && match.Statistics is { } statistics)
             AppendStatistics(text, statistics, home, away);
 
@@ -295,9 +295,9 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         return $"{RightToLeft}<b>{time}</b> · {home} <b>{score}</b> {away}";
     }
 
-    private static void AppendHighlights(StringBuilder text, MatchDto match)
+    private static void AppendHighlights(StringBuilder text, MatchDto match, bool withEvents, bool keyEventsOnly)
     {
-        foreach (var e in match.RecentEvents.OrderBy(e => e.Minute))
+        foreach (var e in match.RecentEvents.Where(e => !withEvents || EventMarker(e.Type, keyEventsOnly).Length == 0 || !match.Events.Any(item => item.Type == e.Type && item.Team == e.Team && item.Minute == e.Minute && item.ExtraMinute == e.ExtraMinute && item.Player == e.Player)).OrderBy(e => e.Minute))
             AppendEvent(text, match, e, isNew: true);
     }
 
@@ -320,25 +320,39 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var team = string.IsNullOrWhiteSpace(e.Team) ? "" : $" {EventTeam(e.Team, match)}";
         var player = string.IsNullOrWhiteSpace(e.Player) ? "" : $" · {HtmlEncode(e.Player)}";
         if (e.Type == "substitution" && !string.IsNullOrWhiteSpace(e.OtherPlayer))
-            player += $" به‌جای {HtmlEncode(e.OtherPlayer)}";
+            player += $" ↑ ورود / ↓ خروج: {HtmlEncode(e.OtherPlayer)}";
+        if (e.Type == "goal" && !string.IsNullOrWhiteSpace(e.OtherPlayer))
+            player += $" (پاس گل: {HtmlEncode(e.OtherPlayer)})";
         var minute = e.Minute > 0 ? $" · {ToPersianNumerals(e.DisplayMinute)}′" : "";
         var label = isNew ? $"<b>تازه · {description}{team}</b>" : description + team;
         text.AppendLine($"{RightToLeft}{icon} {label}{player}{minute}");
     }
 
-    private static void AppendEvents(StringBuilder text, MatchDto match, string home, bool keyEventsOnly)
+    private static void AppendEvents(StringBuilder text, MatchDto match, string home, bool keyEventsOnly, bool highlighted)
     {
         var teams = match.Events
-            .Select(e => (Event: e, Marker: EventMarker(e.Type, keyEventsOnly)))
-            .Where(item => item.Marker.Length > 0)
-            .GroupBy(item => EventTeam(item.Event.Team, match))
+            .Where(e => EventMarker(e.Type, keyEventsOnly).Length > 0)
+            .GroupBy(e => EventTeam(e.Team, match))
             .OrderByDescending(team => string.Equals(team.Key, home, StringComparison.Ordinal));
         foreach (var team in teams)
         {
-            var events = team.GroupBy(item => item.Marker).Select(group =>
-                $"{group.Key} {string.Join("، ", group.OrderBy(item => item.Event.Minute)
-                    .Select(item => ToPersianNumerals(item.Event.DisplayMinute) + "′"))}");
-            text.AppendLine($"{RightToLeft}<b>{team.Key}</b> · {string.Join(" · ", events)}");
+            text.AppendLine($"{RightToLeft}<b>{team.Key}</b>");
+            foreach (var e in team.OrderBy(e => e.Minute).ThenBy(e => int.TryParse(e.ExtraMinute, out var extra) ? extra : 0))
+            {
+                var player = HtmlEncode(e.Player);
+                var other = HtmlEncode(e.OtherPlayer);
+                var description = e.Type switch
+                {
+                    "goal" => "گل" + (player.Length > 0 ? $" · {player}" : "") + (other.Length > 0 ? $" (پاس گل: {other})" : ""),
+                    "substitution" => "تعویض" + (player.Length > 0 ? $" · ↑ {player}" : "") + (other.Length > 0 ? $" / ↓ {other}" : ""),
+                    "redcard" => "اخراج" + (player.Length > 0 ? $" · {player}" : ""),
+                    "yellowcard" => "کارت زرد" + (player.Length > 0 ? $" · {player}" : ""),
+                    _ => player
+                };
+                var fresh = highlighted && match.RecentEvents.Any(recent => recent.Type == e.Type && recent.Team == e.Team
+                    && recent.Minute == e.Minute && recent.ExtraMinute == e.ExtraMinute && recent.Player == e.Player);
+                text.AppendLine($"{RightToLeft}{(fresh ? "✨ " : "")}{EventMarker(e.Type, keyEventsOnly)} {ToPersianNumerals(e.DisplayMinute)}′ {description}".TrimEnd());
+            }
         }
     }
 
@@ -361,17 +375,19 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var parts = new List<string>();
         Add("مالکیت توپ", statistics.Possession, "٪");
         Add("شوت", statistics.TotalShots);
-        if (statistics.ShotsOnTarget is { } shots)
-            parts.Add($"شوت در چارچوب · {home} {ToPersianNumerals(shots.Home.ToString())}، " +
-                $"{away} {ToPersianNumerals(shots.Away.ToString())}");
+        Add("شوت در چارچوب", statistics.ShotsOnTarget);
         Add("کرنر", statistics.Corners);
         if (parts.Count > 0)
-            text.AppendLine($"{RightToLeft}📊 {string.Join(" · ", parts)}");
+        {
+            text.AppendLine($"{RightToLeft}📊 <b>آمار بازی</b>");
+            text.AppendLine($"{RightToLeft}{home} | {away}");
+            foreach (var part in parts) text.AppendLine(part);
+        }
 
         void Add(string label, MatchStatistic? value, string unit = "")
         {
             if (value is { } stat)
-                parts.Add($"{label} {ToPersianNumerals($"{stat.Home}{unit}–{stat.Away}{unit}")}");
+                parts.Add($"{RightToLeft}{label}: {ToPersianNumerals($"{stat.Home}{unit} | {stat.Away}{unit}")}");
         }
     }
 
@@ -387,10 +403,10 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static string FormatTimePart(MatchDto match) => match.Status switch
     {
         MatchStatus.Live => FormatLiveMinute(match),
-        MatchStatus.Halftime => "بین دو نیمه",
+        MatchStatus.Halftime => "پایان نیمه اول · بین دو نیمه",
         MatchStatus.ExtraTime => "وقت اضافه",
         MatchStatus.PenaltyShootout => "ضربات پنالتی",
-        MatchStatus.Finished => "پایان",
+        MatchStatus.Finished => "پایان بازی",
         MatchStatus.Postponed => "به تعویق افتاده",
         MatchStatus.Cancelled => "لغو شده",
         MatchStatus.Upcoming => FormatClock(match.StartUtc),

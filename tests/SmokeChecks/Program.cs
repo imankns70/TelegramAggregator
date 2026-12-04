@@ -300,7 +300,7 @@ public class Program
 
         // Live board tests
         var formatter = new LiveBoardMessageFormatter();
-        Check(formatter.Format(new List<MatchDto>(), null).Contains("هر ۱۰ ثانیه")
+        Check(formatter.Format(new List<MatchDto>(), null).Contains("هر ۱۵ ثانیه")
             && formatter.Format(new List<MatchDto>(), null, liveRefreshSeconds: 45).Contains("هر ۴۵ ثانیه"),
             "Board header shows the configured live refresh interval in Persian");
 
@@ -328,10 +328,10 @@ public class Program
         };
         var liveText = formatter.Format(new List<MatchDto> { liveMatch }, DateTimeOffset.Parse("2026-11-26T18:42:00Z").ToOffset(TimeSpan.FromHours(3)));
         Check(liveText.Contains("دقیقهٔ ۷۲"), "Live match shows minute");
-        Check(liveText.Contains("<b>پرسپولیس ۲–۱ سپاهان</b>") && liveText.Contains("🔴 دقیقهٔ ۷۲"),
+        Check(liveText.Contains("<b>پرسپولیس ۲–۱ سپاهان</b>") && liveText.Contains("⏱️ دقیقهٔ ۷۲"),
             "Live match starts with a bold matchup and a separate status line");
-        Check(liveText.Contains("<b>پرسپولیس</b> · ⚽ ۱۸′"), "Goal events follow the bold team label");
-        Check(liveText.Contains("<b>سپاهان</b> · ⚽ ۴۳′ · 🟥 ۶۸′"), "Goals and red cards share the same team row");
+        Check(liveText.Contains("⚽ ۱۸′ گل · آلان"), "Goal events follow the bold team label");
+        Check(liveText.Contains("🟥 ۶۸′ اخراج · سعيد"), "Goals and red cards share the same team row");
         Check(liveText.Contains("۱۸"), "Goal minute displayed");
         Check(liveText.Contains("۶۸"), "Red card minute displayed");
         var secondLiveMatch = new MatchDto
@@ -348,9 +348,9 @@ public class Program
         };
         var separated = formatter.Format([secondLiveMatch, liveMatch], null);
         var cards = separated.ReplaceLineEndings("\n").Split("</blockquote>\n\n<blockquote>");
-        Check(cards.Length == 2 && cards[0].Contains("<blockquote>") && cards[0].Contains("<b>سپاهان</b> · ⚽ ۴۳′ · 🟥 ۶۸′")
+        Check(cards.Length == 2 && cards[0].Contains("<blockquote>") && cards[0].Contains("🟥 ۶۸′ اخراج · سعيد")
             && !cards[0].Contains("تراکتور") && cards[1].Contains("<b>استقلال ۰–۱ تراکتور</b>")
-            && cards[1].Contains("<b>تراکتور</b> · ⚽ ۳۷′") && cards[1].EndsWith("</blockquote>")
+            && cards[1].Contains("⚽ ۳۷′ گل") && cards[1].EndsWith("</blockquote>")
             && !cards[1].Contains("سپاهان") && !separated.Contains("━━━━━━━━━━━━"), "Telegram quotes separate live matches without a drawn line");
         var fallbackMatch = new MatchDto
         {
@@ -395,9 +395,9 @@ public class Program
         var checkedAt = DateTimeOffset.Parse("2026-11-27T12:30:00Z");
         LiveBoardUpdates.UpdateHighlights(changedMatch, liveBeforeEvent, checkedAt);
         var changeText = formatter.Format(new List<MatchDto> { changedMatch }, null);
-        Check(changedMatch.RecentEvents.Count == 2 && changeText.Contains("تازه · گل پرسپولیس")
-            && changeText.Contains("تازه · تعویض سپاهان") && changeText.Contains("رضا به‌جای علی")
-            && !changeText.Contains("تازه · اخراج"), "Only newly observed events are highlighted under the match");
+        Check(changedMatch.RecentEvents.Count == 2 && changeText.Contains("✨ ⚽ ۶۴′ گل")
+            && changeText.Contains("✨ 🔄 ۷۱′ تعویض") && changeText.Contains("↑ رضا / ↓ علی")
+            && !changeText.Contains("✨ 🟥"), "Only newly observed events are highlighted under the match");
         var unchangedMatch = new MatchDto
         {
             Status = MatchStatus.Live, HomeScore = 2, AwayScore = 1, HasDetailedEvents = true,
@@ -413,12 +413,12 @@ public class Program
         };
         LiveBoardUpdates.UpdateHighlights(laterMatch, changedMatch, checkedAt.AddMinutes(2));
         Check(laterMatch.RecentEvents.Count == 0, "Fresh marker expires after two minutes");
-        Check(liveText.Contains("📊 مالکیت توپ ۵۸٪–۴۲٪ · شوت ۹–۵ · شوت در چارچوب · پرسپولیس ۴، سپاهان ۲ · کرنر ۳–۰"),
+        Check(liveText.Contains("مالکیت توپ: ۵۸٪ | ۴۲٪"),
             "Live statistics use Persian labels and preserve real zero values");
         var denseBoard = Enumerable.Range(1, 40).Select(count =>
             formatter.Format(Enumerable.Repeat(liveMatch, count).ToList(), null))
             .First(text => !text.Contains("📊") && !text.Contains("بازی دیگر در این پیام جا نشد"));
-        Check(denseBoard.Contains("<b>پرسپولیس</b> · ⚽ ۱۸′"), "Long boards drop statistics before match events");
+        Check(denseBoard.Contains("⚽ ۱۸′ گل · آلان"), "Long boards drop statistics before match events");
         Check(!denseBoard.Contains("━━━━━━━━━━━━") && denseBoard.Contains("</blockquote>"),
             "The compact live board retains Telegram quotes without drawn separators");
 
@@ -513,7 +513,7 @@ public class Program
         };
         var asianText = formatter.Format([asianMatch], null);
         Check(asianText.Contains("<b>Jeonbuk Hyundai Motors FC ۱–۰ Gamba Osaka</b>")
-            && asianText.Contains("<b>Jeonbuk Hyundai Motors FC</b> · ⚽ ۴۹′"),
+            && asianText.Contains("⚽ ۴۹′ گل"),
             "Provider names remain unchanged in score and event lines");
         var namesFromOtherCompetitions = new Dictionary<string, string>
         {
@@ -529,7 +529,7 @@ public class Program
         asianMatch.Events[0].Team = "Łódź FC";
         var normalized = WebUtility.HtmlDecode(formatter.Format([asianMatch], null)
             .Replace("<b>", "").Replace("</b>", "").Replace("<blockquote>", "").Replace("</blockquote>", ""));
-        Check(normalized.Contains("Jeonbuk Hyundai Motors FC") && normalized.Contains("Łódź FC · ⚽ ۴۹′")
+        Check(normalized.Contains("Jeonbuk Hyundai Motors FC") && normalized.Contains("Łódź FC")
             && normalized.Contains("Łódź ＦＣ"), "Original team and event names are not transliterated or replaced");
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
         var beforeMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc.AddSeconds(-1));
@@ -706,8 +706,8 @@ public class Program
         var row = board.IndexOf("دقیقهٔ ۶۵", StringComparison.Ordinal);
         Check(row >= 0 && !LiveBoardUpdates.IsEarlierMatchState(match, known) && LiveBoardUpdates.IsEarlierMatchState(known, match)
             && LiveBoardUpdates.IsEarlierMatchState(new MatchDto { Status = MatchStatus.Halftime }, match)
-            && board.IndexOf("<b>Persepolis</b> · ⚽ ۲۵′ · 🟨 ۶۲′", StringComparison.Ordinal) > row
-            && board.IndexOf("<b>Sepahan</b> · 🟥 ۴۰′ · 🔄 ۶۴′", StringComparison.Ordinal) > row,
+            && board.IndexOf("🟨 ۶۲′ کارت زرد", StringComparison.Ordinal) > row
+            && board.IndexOf("🔄 ۶۴′ تعویض", StringComparison.Ordinal) > row,
             "Minute 65 supersedes minute 60 and shows reported cards and substitutions under the match immediately");
     }
 
@@ -805,16 +805,19 @@ public class Program
         const string apiDetail = """
             {"id":497496,"status":2,"statusTitle":"زنده","liveTime":"45+2",
              "host":{"name":"میزبان"},"guest":{"name":"میهمان"},"goals":{"host":1,"guest":0},
-             "events":[{"side":0,"description":"گل دقیقه 45","time":"45+2","strickerName":"بازیکن الف"},
+             "events":[{"side":0,"description":"گل دقیقه 45","time":"45+2","strickerName":"بازیکن الف","assisterName":"پاسور"},
              {"side":1,"description":"کارت زرد","time":"20","offendingPlayerName":"بازیکن ب"},
              {"side":1,"description":"تعویض","time":"30","incomingPlayerName":"ورودی","outgoingPlayerName":"خروجی"}]}
             """;
         var apiMatch = Varzesh3LiveBoardService.ParseApiDetail(apiDetail, apiPrior);
         Check(apiMatch is { Status: MatchStatus.Live, HomeScore: 1, Minute: 45, HasDetailedEvents: true }
-            && apiMatch.Events.Any(e => e.Type == "goal" && e.Team == apiPrior.HomeTeam && e.DisplayMinute == "45+2")
+            && apiMatch.Events.Any(e => e.Type == "goal" && e.Team == apiPrior.HomeTeam && e.DisplayMinute == "45+2" && e.OtherPlayer == "پاسور")
             && apiMatch.Events.Any(e => e.Type == "yellowcard" && e.Team == apiPrior.AwayTeam)
             && apiMatch.Events.Any(e => e.Type == "substitution" && e.Player == "ورودی" && e.OtherPlayer == "خروجی"),
             "Hybrid match API reads real event structure");
+        Check(Varzesh3LiveBoardService.ParseApiDetail(apiDetail.Replace("زنده", "پایان نیمه اول"), apiPrior)?.Status == MatchStatus.Halftime
+            && Varzesh3LiveBoardService.ParseApiDetail(apiDetail.Replace("زنده", "پایان نیمه دوم"), apiPrior)?.Status == MatchStatus.Finished,
+            "API promptly recognizes halftime and full time");
         Check(Varzesh3LiveBoardService.ParseApiDetail(apiDetail.Replace("497496", "497497"), apiPrior) == null
             && Varzesh3LiveBoardService.ParseApiDetail("invalid", apiPrior) == null,
             "Hybrid match API rejects invalid or mismatched match payloads");

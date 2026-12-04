@@ -38,6 +38,31 @@ internal static class LiveBoardUpdates
             match.Events.FirstOrDefault(e => e.Type == "status")?.ExtraMinute, out var minute) ? minute : 0;
     }
 
+    internal static List<MatchEvent> MergeSupplementaryEvents(IEnumerable<MatchEvent> primary, IEnumerable<MatchEvent> supplementary, bool allowNew)
+    {
+        var result = primary.ToList();
+        foreach (var e in supplementary.Where(e => e.Type != "status"))
+        {
+            var candidates = result.Select((item, index) => (item, index))
+                .Where(x => x.item.Type == e.Type && x.item.Team == e.Team && x.item.Minute == e.Minute
+                    && (x.item.ExtraMinute ?? "") == (e.ExtraMinute ?? "")
+                    && (x.item.Player == e.Player || string.IsNullOrWhiteSpace(x.item.Player) || string.IsNullOrWhiteSpace(e.Player)))
+                .ToList();
+            if (candidates.Count == 1)
+            {
+                var (item, index) = candidates[0];
+                result[index] = new MatchEvent
+                {
+                    Type = item.Type, Team = item.Team, Minute = item.Minute, ExtraMinute = item.ExtraMinute,
+                    Player = string.IsNullOrWhiteSpace(item.Player) ? e.Player : item.Player,
+                    OtherPlayer = string.IsNullOrWhiteSpace(item.OtherPlayer) ? e.OtherPlayer : item.OtherPlayer
+                };
+            }
+            else if (candidates.Count == 0 && allowNew) result.Add(e);
+        }
+        return result;
+    }
+
     public static void PreserveMatchDetails(MatchDto current, MatchDto previous)
     {
         if (previous == null || current.StartUtc != previous.StartUtc ||
@@ -46,7 +71,11 @@ internal static class LiveBoardUpdates
 
         current.Statistics ??= previous.Statistics;
         if (current.HasDetailedEvents)
+        {
+            // Retain names/assists supplied by the other source, not stale or removed events.
+            current.Events = MergeSupplementaryEvents(current.Events, previous.Events, false);
             return;
+        }
 
         var knownEvents = current.Events.Select(Key).ToHashSet();
         var scoreCorrected = current.HomeScore < previous.HomeScore || current.AwayScore < previous.AwayScore;
@@ -66,10 +95,11 @@ internal static class LiveBoardUpdates
         if (previous == null || !current.Status.IsInProgress())
             return;
 
-        var previousKeys = previous.Events.Select(Key).ToHashSet();
+        var previousEvents = previous.Events;
         var newEvents = current.Events.Where(e => e.Type != "status" &&
             (previous.HasDetailedEvents || previous.Status == MatchStatus.Upcoming || e.Type is "goal" or "redcard") &&
-            !previousKeys.Contains(Key(e))).ToList();
+            !previousEvents.Any(p => p.Type == e.Type && p.Team == e.Team && p.Minute == e.Minute && (p.ExtraMinute ?? "") == (e.ExtraMinute ?? "")
+                && (p.Player == e.Player || string.IsNullOrWhiteSpace(p.Player) || string.IsNullOrWhiteSpace(e.Player)))).ToList();
 
         if (current.Status != previous.Status && previous.Status != MatchStatus.Unknown)
             newEvents.Add(new MatchEvent { Type = "phase" });
