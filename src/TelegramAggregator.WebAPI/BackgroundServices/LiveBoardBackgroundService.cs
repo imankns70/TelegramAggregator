@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
-using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types;
 using TelegramAggregator.WebAPI.Data;
 using TelegramAggregator.WebAPI.Models;
 using TelegramAggregator.WebAPI.Models.LiveBoard;
@@ -207,9 +207,9 @@ public class LiveBoardBackgroundService(
                 incomplete.Add(offset);
         }
         var lastFetch = _days.TryGetValue(today, out var todays) ? (DateTimeOffset?)todays.FetchedAt : null;
-        var pages = LiveBoardMessageFormatter.FormatSourcePages(matchesToShow, now, lastFetch,
+        var content = LiveBoardMessageFormatter.FormatSourceBoard(matchesToShow, now, lastFetch,
             settings.LiveRefreshSeconds, incomplete);
-        await PublishPagesAsync(scope.ServiceProvider, repo, settings, pages, ct);
+        await PublishBoardAsync(scope.ServiceProvider, repo, settings, content, ct);
     }
 
     private static DateOnly ToDate(DateTimeOffset time) => DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(time).Date);
@@ -226,61 +226,18 @@ public class LiveBoardBackgroundService(
     private bool HasLiveWork(DateTimeOffset now) => AllMatches(now).Any(m => m.Status.IsInProgress() ||
         m.Status == MatchStatus.Upcoming && m.StartUtc <= now.AddMinutes(1) && m.StartUtc >= now.AddMinutes(-5));
 
-    private async Task PublishPagesAsync(IServiceProvider services, ILiveBoardRepository repo, LiveBoardSettings settings,
-        List<LiveBoardMessageFormatter.BoardPage> pages, CancellationToken ct)
+    private async Task PublishBoardAsync(IServiceProvider services, ILiveBoardRepository repo,
+        LiveBoardSettings settings, string content, CancellationToken ct)
     {
         if (DateTimeOffset.UtcNow < _editAllowedAfter) return;
         var bot = services.GetRequiredService<ITelegramBotClient>();
-        var primary = _pinnedMessageId ??= await EnsureBoardMessagePinnedAsync(services, repo, bot, settings, ct);
-        var ids = new List<int> { primary };
-        var countKey = $"varzesh3:pages:{settings.ChannelId}";
-        var oldCount = int.TryParse(await repo.GetStateAsync(countKey, ct), out var storedCount) ? storedCount : 1;
-        for (var i = 1; i < pages.Count; i++)
-            ids.Add(await GetOrCreatePageAsync(services, repo, bot, settings, i, pages[i].Content, ct));
-        if (pages.Count > oldCount)
-            await repo.SetStateAsync(countKey, pages.Count.ToString(), ct);
-
-        var firstByDay = pages.Select((page, index) => (page.DayOffset, index)).GroupBy(p => p.DayOffset)
-            .ToDictionary(g => g.Key, g => g.First().index);
-        string Link(int index, string label) =>
-            $"<a href=\"https://t.me/c/{settings.ChannelId.ToString()[4..]}/{ids[index]}\">{label}</a>";
-        var dayNav = string.Join(" | ", new[] { -1, 0, 1 }.Select(offset =>
-            Link(firstByDay[offset], offset == -1 ? "دیروز" : offset == 1 ? "فردا" : "امروز")));
-
-        for (var i = 0; i < pages.Count; i++)
-        {
-            var nav = dayNav;
-            if (i > 0) nav += " | " + Link(i - 1, "قبلی");
-            if (i + 1 < pages.Count) nav += " | " + Link(i + 1, "بعدی");
-            await PublishPageAsync(repo, bot, settings, ids[i], pages[i].Content + "\n\n" + nav, ct);
-            if (DateTimeOffset.UtcNow < _editAllowedAfter) return;
-        }
-        // Keep old bot-owned page IDs reusable, but never leave stale scores visible.
-        for (var i = pages.Count; i < oldCount; i++)
-        {
-            if (int.TryParse(await repo.GetStateAsync(PageKey(settings.ChannelId, i), ct), out var oldId) && oldId != primary)
-                await PublishPageAsync(repo, bot, settings, oldId, "این صفحه فعلاً مورد نیاز نیست.\n" + Link(0, "بورد فوتبال"), ct);
-            if (DateTimeOffset.UtcNow < _editAllowedAfter) return;
-        }
+        // Reuse the current pinned message (including the previous text-format board).
+        // The API supports editing its content to a rich message with the same ID.
+        var messageId = _pinnedMessageId ??= await EnsureBoardMessagePinnedAsync(services, repo, bot, settings, content, ct);
+        await PublishRichBoardAsync(repo, bot, settings, messageId, content, ct);
     }
 
-    private static string PageKey(long channelId, int index) => $"varzesh3:page:{channelId}:{index}";
-    private static async Task<int> GetOrCreatePageAsync(IServiceProvider services, ILiveBoardRepository repo,
-        ITelegramBotClient bot, LiveBoardSettings settings, int index, string text, CancellationToken ct)
-    {
-        var key = PageKey(settings.ChannelId, index);
-        if (int.TryParse(await repo.GetStateAsync(key, ct), out var id) && id > 0) return id;
-        var db = services.GetRequiredService<TelegramAggregatorContext>();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({settings.ChannelId})", ct);
-        if (int.TryParse(await repo.GetStateAsync(key, ct), out id) && id > 0) return id;
-        var message = await bot.SendMessage(settings.ChannelId, text, ParseMode.Html, disableNotification: true, cancellationToken: ct);
-        await repo.SetStateAsync(key, message.MessageId.ToString(), CancellationToken.None);
-        await tx.CommitAsync(CancellationToken.None);
-        return message.MessageId;
-    }
-
-    private async Task PublishPageAsync(ILiveBoardRepository repo, ITelegramBotClient bot,
+    private async Task PublishRichBoardAsync(ILiveBoardRepository repo, ITelegramBotClient bot,
         LiveBoardSettings settings, int messageId, string content, CancellationToken ct)
     {
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
@@ -290,8 +247,8 @@ public class LiveBoardBackgroundService(
         if (previous == fingerprint || DateTimeOffset.UtcNow < _editAllowedAfter) return;
         try
         {
-            await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, content,
-                ParseMode.Html, cancellationToken: ct), ct);
+            await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, text: null,
+                richMessage: new InputRichMessage { Html = content, IsRtl = true }, cancellationToken: ct), ct);
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 429)
         {
@@ -302,7 +259,7 @@ public class LiveBoardBackgroundService(
         catch (ApiRequestException ex) when (ex.ErrorCode == 400 && ex.Message.Contains("message is not modified", StringComparison.OrdinalIgnoreCase)) { }
         catch (RequestException ex) when (!ct.IsCancellationRequested && IsTransientEditFailure(ex))
         {
-            logger.LogWarning("Could not edit board page; keeping existing message.");
+            logger.LogWarning("Could not edit rich board; keeping existing message.");
             return;
         }
         _fingerprints[messageId] = fingerprint;
@@ -340,10 +297,10 @@ public class LiveBoardBackgroundService(
 
     private async Task<int> EnsureBoardMessagePinnedAsync(
         IServiceProvider services, ILiveBoardRepository repo, ITelegramBotClient bot,
-        LiveBoardSettings settings, CancellationToken ct)
+        LiveBoardSettings settings, string content, CancellationToken ct)
     {
         var messageId = await GetMessageIdAsync(settings, repo, ct)
-            ?? await GetOrCreateBoardMessageAsync(services, repo, bot, settings, ct);
+            ?? await GetOrCreateBoardMessageAsync(services, repo, bot, settings, content, ct);
         var pinnedKey = $"pinned:{settings.ChannelId}:{messageId}";
         if (await repo.GetStateAsync(pinnedKey, ct) == "true")
             return messageId;
@@ -364,7 +321,7 @@ public class LiveBoardBackgroundService(
     }
 
     private static async Task<int> GetOrCreateBoardMessageAsync(
-        IServiceProvider services, ILiveBoardRepository repo, ITelegramBotClient bot, LiveBoardSettings settings, CancellationToken ct)
+        IServiceProvider services, ILiveBoardRepository repo, ITelegramBotClient bot, LiveBoardSettings settings, string content, CancellationToken ct)
     {
         var db = services.GetRequiredService<TelegramAggregatorContext>();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -373,9 +330,8 @@ public class LiveBoardBackgroundService(
         if (await GetMessageIdAsync(settings, repo, ct) is int existingId)
             return existingId;
 
-        var sent = await bot.SendMessage(settings.ChannelId,
-            LiveBoardMessageFormatter.FormatHeading(DateTimeOffset.UtcNow, settings.LiveRefreshSeconds),
-            ParseMode.Html, cancellationToken: ct);
+        var sent = await bot.SendRichMessage(settings.ChannelId,
+            new InputRichMessage { Html = content, IsRtl = true }, disableNotification: true, cancellationToken: ct);
         await repo.SetStateAsync(MessageKey(settings.ChannelId), sent.MessageId.ToString(), CancellationToken.None);
         await transaction.CommitAsync(CancellationToken.None);
         return sent.MessageId;

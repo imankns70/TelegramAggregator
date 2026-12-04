@@ -740,15 +740,29 @@ public class Program
             HomeTeam = $"تیم میزبان {PersianDigits(i)} الف", AwayTeam = $"تیم مهمان {PersianDigits(i)} ب", Status = MatchStatus.Upcoming,
             StartUtc = matches[1].StartUtc.AddMinutes(i)
         }).ToList();
-        var pages = LiveBoardMessageFormatter.FormatSourcePages([current!, matches[2], ..tomorrow], now, now, 10, new HashSet<int>());
-        Check(pages.All(p => !p.Content.Contains("ورزش سه") && !p.Content.Contains("━━━━━━━━━━━━"))
-            && pages.Any(p => p.Content.Contains("<blockquote>") && p.Content.Contains("اف سی توکیو")),
-            "Source board remains unbranded, preserves original names and uses Telegram quotes");
-        Check(pages.Any(p => p.DayOffset == -1) && pages.Any(p => p.DayOffset == 0) && pages.Count(p => p.DayOffset == 1) > 1,
-            "Three dates are presented and large schedules are paginated");
-        Check(tomorrow.All(m => pages.Any(p => p.Content.Contains(m.HomeTeam)
-            && p.Content.Contains(m.AwayTeam))) && pages.All(p => p.Content.Length <= 3400)
-            && pages.All(p => !p.Content.Contains("بازی دیگر در این پیام جا نشد")), "All 108 tomorrow fixtures survive pagination");
+        var todaysSchedule = Enumerable.Range(1, 39).Select(i => new MatchDto
+        {
+            SourceMatchId = $"v3:today-{i}", SourceCompetitionId = "v3:6", CompetitionName = "لیگ امروز",
+            HomeTeam = $"میزبان امروز {PersianDigits(i)} الف", AwayTeam = $"مهمان امروز {PersianDigits(i)} ب",
+            Status = MatchStatus.Upcoming, StartUtc = now.AddHours(3).AddMinutes(i)
+        }).ToList();
+        var yesterdaysResults = Enumerable.Range(1, 32).Select(i => new MatchDto
+        {
+            SourceMatchId = $"v3:yesterday-{i}", SourceCompetitionId = "v3:6", CompetitionName = "لیگ دیروز",
+            HomeTeam = $"میزبان دیروز {PersianDigits(i)} الف", AwayTeam = $"مهمان دیروز {PersianDigits(i)} ب",
+            Status = MatchStatus.Finished, HomeScore = 1, AwayScore = 0, StartUtc = now.AddDays(-1).AddMinutes(i)
+        }).ToList();
+        List<MatchDto> allFixtures = [current!, matches[2], ..tomorrow, ..todaysSchedule, ..yesterdaysResults];
+        var board = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now, 10, new HashSet<int> { -1, 0, 1 });
+        Check(!board.Contains("ورزش سه") && !board.Contains("━━━━━━━━━━━━") && board.Contains("<blockquote>")
+            && board.Contains("اف سی توکیو"), "Single rich board preserves source names and Telegram quotes");
+        Check(board.Contains("بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
+            && board.Contains("<details><summary>📅 بازی‌های فردا"), "Yesterday and tomorrow are collapsible sections of one message");
+        Check(allFixtures.All(m => board.Contains(m.HomeTeam) && board.Contains(m.AwayTeam))
+            && System.Text.Encoding.UTF8.GetByteCount(board) <= 32768
+            && !board.Contains("بازی دیگر در این پیام جا نشد"), "All 181 fixtures fit in the single rich board");
+        Check(!board.Contains("اطلاعات این روز ممکن است") && !board.Contains("اطلاعات قابل تأیید")
+            && !board.Contains("بازی‌ای برای این روز ثبت نشده است"), "Incomplete fetches do not show unwanted warnings or false empty results");
     }
 
     private static async Task CheckBoardDayRetrievalAsync()

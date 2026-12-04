@@ -39,62 +39,111 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         return today + suffix;
     }
 
-    internal sealed record BoardPage(int DayOffset, string Content);
+    private const int RichMessageTextLimit = 32_768;
+    private const int RichMessageBlockLimit = 500;
 
-    // Every match is rendered somewhere, even on days when Telegram's message limit is exceeded.
-    internal static List<BoardPage> FormatSourcePages(IReadOnlyList<MatchDto> matches,
+    internal static string FormatSourceBoard(IReadOnlyList<MatchDto> matches,
         DateTimeOffset now, DateTimeOffset? lastFetch, int refreshSeconds, IReadOnlySet<int> incompleteDays)
     {
-        var pages = new List<BoardPage>();
-        var today = LiveBoardMatchDay.GetCalendarUtcBounds(now).Start;
-        foreach (var offset in new[] { 0, -1, 1 })
+        var date = LiveBoardMatchDay.ToTehran(now).Date;
+        var live = matches.Where(m => m.Status.IsInProgress())
+            .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.StartUtc).ToList();
+        var scheduled = matches.Where(m => !m.Status.IsInProgress()).ToList();
+
+        // Prefer full details; if an exceptionally large calendar approaches Telegram's
+        // rich-message limits, compact the live statistics before removing any fixture.
+        foreach (var (events, stats, highlights, keyEventsOnly, compactGroups) in new[]
         {
-            var date = LiveBoardMatchDay.ToTehran(today).Date.AddDays(offset);
-            var label = offset switch { -1 => "دیروز", 1 => "فردا", _ => "امروز" };
-            var dayMatches = matches.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == date)
-                .OrderByDescending(m => m.Status.IsInProgress())
-                .ThenBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.CompetitionName)
-                .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
-            var title = offset == 0 && dayMatches.Any(m => m.Status.IsInProgress())
-                ? "🟢 <b>بورد زندهٔ فوتبال</b>" : $"⚽ <b>بازی‌های {label}</b>";
-            var heading = $"{title}\n📅 {ToPersianNumerals(date.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")))}";
-            if (offset == 0)
-                heading += $"\n🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.";
-            if (offset == 0 && lastFetch is { } time)
-                heading += $"\n🕒 آخرین به‌روزرسانی {FormatClock(time)}";
-            if (incompleteDays.Contains(offset))
-                heading += "\n⚠️ اطلاعات این روز ممکن است به‌روز نباشد.";
-            if (dayMatches.Count == 0)
-                heading += incompleteDays.Contains(offset) ? "\nاطلاعات قابل تأیید در دسترس نیست." : "\nبازی‌ای برای این روز ثبت نشده است.";
-            var chunks = new List<List<MatchDto>>();
-            if (dayMatches.Count == 0) chunks.Add([]);
-            else
+            (true, true, true, false, false),
+            (true, false, true, false, false),
+            (true, false, false, true, false),
+            (false, false, false, false, true)
+        })
+        {
+            var html = Render(events, stats, highlights, keyEventsOnly, compactGroups);
+            if (Encoding.UTF8.GetByteCount(html) <= RichMessageTextLimit
+                && CountRichBlocks(html) <= RichMessageBlockLimit)
+                return html;
+        }
+
+        // Do not emit extra messages or silently omit matches if even the compact board
+        // exceeds Telegram's limits. The worker retains the last valid pinned board.
+        throw new InvalidOperationException("The football calendar exceeds Telegram's single rich-message limits.");
+
+        string Render(bool events, bool stats, bool highlights, bool keyEventsOnly, bool compactGroups)
+        {
+            var html = new StringBuilder();
+            var title = live.Count > 0 ? "🟢 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
+            html.Append($"<p>{title}<br>📅 {DayDate(date)}<br>");
+            html.Append($"🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.");
+            if (lastFetch is { } time)
+                html.Append($"<br>🕒 آخرین به‌روزرسانی {FormatClock(time)}");
+            html.AppendLine("</p>");
+
+            if (live.Count > 0)
             {
-                foreach (var batch in dayMatches.Where(m => m.Status.IsInProgress()).Chunk(3)) Split(batch.ToList());
-                foreach (var batch in dayMatches.Where(m => !m.Status.IsInProgress()).Chunk(20)) Split(batch.ToList());
-            }
-            for (var i = 0; i < chunks.Count; i++)
-            {
-                var chunkHeading = heading + $"\nصفحه {ToPersianNumerals((i + 1).ToString())} از {ToPersianNumerals(chunks.Count.ToString())}\n";
-                pages.Add(new BoardPage(offset, RenderBoard(chunkHeading, chunks[i], 3400,
-                    showLiveDetails: true, dayLabel: label)));
+                html.AppendLine("<p>🟢 <b>بازی‌های زنده</b></p>");
+                foreach (var group in live.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))
+                {
+                    html.AppendLine($"<p>{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b></p>");
+                    foreach (var match in group)
+                        html.AppendLine(FormatLiveMatch(match, events, stats, highlights, keyEventsOnly)
+                            .ReplaceLineEndings("\n").Replace("\n", "<br>"));
+                }
             }
 
-            void Split(List<MatchDto> chunk)
+            AppendDay(0, "امروز", collapse: false);
+            AppendDay(-1, "دیروز", collapse: true);
+            AppendDay(1, "فردا", collapse: true);
+            return html.ToString().TrimEnd();
+
+            void AppendDay(int offset, string label, bool collapse)
             {
-                var text = RenderBoard(heading + "\nصفحه ۰۰۰ از ۰۰۰\n", chunk, 3400,
-                    showLiveDetails: true, dayLabel: label);
-                if (chunk.Count > 1 && text.Contains("بازی دیگر در این پیام جا نشد."))
+                var day = date.AddDays(offset);
+                var dayMatches = scheduled.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == day)
+                    .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.CompetitionName)
+                    .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
+                var heading = $"📅 بازی‌های {label} · {DayDate(day)}";
+                if (collapse)
+                    html.AppendLine($"<details><summary>{heading}</summary>");
+                else
+                    html.AppendLine($"<p><b>{heading}</b></p>");
+
+                if (dayMatches.Count == 0)
                 {
-                    var middle = chunk.Count / 2;
-                    Split(chunk.Take(middle).ToList());
-                    Split(chunk.Skip(middle).ToList());
+                    // Do not show fetch warnings in the public board or confuse failed
+                    // refreshes (or live fixtures above) with an actually empty day.
+                    if (!incompleteDays.Contains(offset) &&
+                        !live.Any(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == day))
+                        html.AppendLine("<p>بازی‌ای برای این روز ثبت نشده است.</p>");
+                    else
+                        html.AppendLine("<p>—</p>");
                 }
-                else chunks.Add(chunk);
+                else
+                {
+                    if (compactGroups) html.Append("<p>");
+                    foreach (var group in dayMatches.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))
+                    {
+                        if (!compactGroups) html.Append("<p>");
+                        html.Append($"{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b>");
+                        foreach (var match in group)
+                            html.Append("<br>").Append(FormatMatchLine(match));
+                        if (!compactGroups) html.AppendLine("</p>");
+                        else html.Append("<br><br>");
+                    }
+                    if (compactGroups) html.AppendLine("</p>");
+                }
+
+                if (collapse) html.AppendLine("</details>");
             }
         }
-        return pages;
     }
+
+    private static string DayDate(DateTime localDate) =>
+        ToPersianNumerals(localDate.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")));
+
+    private static int CountRichBlocks(string html) =>
+        System.Text.RegularExpressions.Regex.Matches(html, @"<(?:p|blockquote|details|summary)(?:\s|>)").Count;
 
     internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches, bool refreshIncomplete = false)
     {
