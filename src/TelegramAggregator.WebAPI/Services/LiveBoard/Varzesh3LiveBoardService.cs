@@ -12,15 +12,41 @@ public interface IVarzesh3LiveBoardService
     Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct);
 }
 
-public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IVarzesh3LiveBoardService
+public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHttpClientFactory clients,
+    ILogger<Varzesh3LiveBoardService> logger) : IVarzesh3LiveBoardService
 {
     private const string LiveScoreUrl = "https://www.varzesh3.ir/livescore";
+    private const string PublicCalendarApi = "https://web-api.varzesh3.com/v2.0/livescore/";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<List<MatchDto>> GetDayAsync(int offset, CancellationToken ct)
     {
         var label = offset switch { -1 => "دیروز", 0 => "امروز", 1 => "فردا", _ => throw new ArgumentOutOfRangeException(nameof(offset)) };
         var requested = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset));
+        var endpoint = offset == 0 ? "today" : offset.ToString(CultureInfo.InvariantCulture);
+        // Prefer the public JSON calendar. A separate bounded request per day is
+        // much cheaper than starting Chromium and waiting for a date tab to hydrate.
+        try
+        {
+            using var client = clients.CreateClient("Varzesh3Calendar");
+            using var request = new HttpRequestMessage(HttpMethod.Get, PublicCalendarApi + endpoint);
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await client.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode &&
+                TryParseApiCalendar(await response.Content.ReadAsStringAsync(ct), requested, out var direct) && direct.Count > 0)
+                return direct;
+            logger.LogWarning("Varzesh3 JSON calendar {Date} did not return a validated day (HTTP {Status}).", requested, response.StatusCode);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Varzesh3 JSON calendar {Date} unavailable; using the visible calendar.", requested);
+        }
+        return await GetDayViaPageAsync(label, endpoint, requested, ct);
+    }
+
+    private async Task<List<MatchDto>> GetDayViaPageAsync(string label, string endpoint, DateOnly requested, CancellationToken ct)
+    {
         await using var context = await playwright.CreateContextAsync(ct);
         var page = await context.NewPageAsync();
         await page.GotoAsync(LiveScoreUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 15000 }).WaitAsync(ct);
@@ -32,7 +58,24 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
         // click has no effect, wait for the active attribute and retry once.
         for (var attempt = 0; attempt < 2 && await tab.GetAttributeAsync("data-active").WaitAsync(ct) != "true"; attempt++)
         {
-            await tab.ClickAsync(new() { Timeout = 5000 }).WaitAsync(ct);
+            try
+            {
+                // Capture the JSON naturally requested by the site's date switch;
+                // fall back to DOM extraction when the response is not available.
+                var response = await page.RunAndWaitForResponseAsync(
+                    () => tab.ClickAsync(new() { Timeout = 5000 }),
+                    r => r.Ok && Uri.TryCreate(r.Url, UriKind.Absolute, out var uri)
+                        && (uri.IdnHost.EndsWith(".varzesh3.ir", StringComparison.OrdinalIgnoreCase)
+                            || uri.IdnHost.EndsWith(".varzesh3.com", StringComparison.OrdinalIgnoreCase))
+                        && uri.AbsolutePath.EndsWith("/livescore/" + endpoint, StringComparison.OrdinalIgnoreCase),
+                    new PageRunAndWaitForResponseOptions { Timeout = 7000 }).WaitAsync(ct);
+                if (TryParseApiCalendar(await response.TextAsync().WaitAsync(ct), requested, out var captured) && captured.Count > 0)
+                    return captured;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogDebug(ex, "Calendar tab {Label} will be read from its displayed fixtures.", label);
+            }
             for (var poll = 0; poll < 12; poll++)
             {
                 if (await tab.GetAttributeAsync("data-active").WaitAsync(ct) == "true") break;
@@ -68,6 +111,103 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new System.TimeoutException($"Varzesh3 calendar {label} did not finish loading for {requested:yyyy-MM-dd}.");
+        }
+    }
+
+    internal static bool TryParseApiCalendar(string json, DateOnly requested, out List<MatchDto> matches)
+    {
+        matches = [];
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+            var hasDay = false;
+            var order = 0;
+            foreach (var league in document.RootElement.EnumerateArray())
+            {
+                order++;
+                if (!league.TryGetProperty("dates", out var dates) || dates.ValueKind != JsonValueKind.Array) continue;
+                var leagueLink = Value(league, "link");
+                var football = leagueLink.StartsWith("/football/", StringComparison.OrdinalIgnoreCase)
+                    || Value(league, "sport") == "1";
+                foreach (var dateGroup in dates.EnumerateArray())
+                {
+                    if (!TryStart(Value(dateGroup, "date"), "00:00", out var groupUtc)) continue;
+                    if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(groupUtc).Date) != requested) continue;
+                    hasDay = true;
+                    if (!football) continue;
+                    if (!dateGroup.TryGetProperty("matches", out var fixtures) || fixtures.ValueKind != JsonValueKind.Array)
+                        return false;
+                    foreach (var fixture in fixtures.EnumerateArray())
+                    {
+                        var id = Value(fixture, "id");
+                        var leagueId = Value(league, "id");
+                        var name = Value(league, "title");
+                        var home = Value(Child(fixture, "host"), "name");
+                        var away = Value(Child(fixture, "guest"), "name");
+                        if (id.Length == 0 || leagueId.Length == 0 || name.Length == 0 || home.Length == 0 || away.Length == 0)
+                            return false;
+                        var statusText = Value(fixture, "statusTitle");
+                        var minute = Value(fixture, "liveTime");
+                        var status = Value(fixture, "status") switch
+                        {
+                            "0" or "1" => MatchStatus.Upcoming,
+                            "2" => ParseStatus(statusText, true),
+                            "4" => MatchStatus.Postponed,
+                            "5" => MatchStatus.Cancelled,
+                            "7" => MatchStatus.Finished,
+                            _ => ParseStatus(statusText, string.Equals(Value(fixture, "isLive"), "true", StringComparison.OrdinalIgnoreCase))
+                        };
+                        if (!DateTimeOffset.TryParse(Value(fixture, "startOnUtc"), CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal, out var start))
+                        {
+                            var time = Value(fixture, "time");
+                            if (time.Length == 0 && (status is MatchStatus.Postponed or MatchStatus.Cancelled)) time = "00:00";
+                            if (!TryStart(Value(dateGroup, "date"), time, out start)) return false;
+                        }
+                        if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) != requested) return false;
+                        var link = Value(fixture, "link");
+                        if (link != "/football/match/" + id && !link.StartsWith("/football/match/" + id + "/", StringComparison.Ordinal)) return false;
+                        var goals = Child(fixture, "goals");
+                        var penalties = Child(fixture, "penalties");
+                        var match = new MatchDto
+                        {
+                            SourceMatchId = "v3:" + id, SourceCompetitionId = "v3:" + leagueId,
+                            CompetitionName = Regex.Replace(name, @"\s*-\s*هفته\s+.*$", ""),
+                            CompetitionDisplayOrder = order, HomeTeam = home, HomeTeamFa = home,
+                            AwayTeam = away, AwayTeamFa = away, StartUtc = start.ToUniversalTime(),
+                            Status = status, HomeScore = Number(Value(goals, "host")), AwayScore = Number(Value(goals, "guest")),
+                            HomeScorePen = Number(Value(penalties, "host")), AwayScorePen = Number(Value(penalties, "guest")),
+                            SourceUrl = LiveScoreUrl, DetailUrl = new Uri(new Uri(LiveScoreUrl), link).AbsoluteUri
+                        };
+                        SetMinute(match, minute.Length > 0 ? minute : statusText);
+                        matches.Add(match);
+                    }
+                }
+            }
+            if (!hasDay) return false;
+            matches = matches.DistinctBy(m => m.SourceMatchId).ToList();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        static JsonElement Child(JsonElement item, string key) =>
+            item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var child) ? child : default;
+        static string Value(JsonElement item, string key)
+        {
+            var value = Child(item, key);
+            return value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "" : value.ToString();
         }
     }
 
@@ -115,17 +255,26 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
     public async Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!Uri.TryCreate(match.DetailUrl, UriKind.Absolute, out var uri)
-            || uri.Scheme != "https" || uri.Host != "www.varzesh3.ir"
-            || !uri.AbsolutePath.StartsWith("/football/match/", StringComparison.Ordinal))
+        if (!match.SourceMatchId.StartsWith("v3:", StringComparison.Ordinal)
+            || !Uri.TryCreate(match.DetailUrl, UriKind.Absolute, out var uri)
+            || !IsMatchUrl(uri, match.SourceMatchId[3..]))
             return null;
 
         await using var context = await playwright.CreateContextAsync(ct);
         var page = await context.NewPageAsync();
         await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 10000 }).WaitAsync(ct);
         await page.Locator("h1").WaitForAsync(new() { Timeout = 5000 }).WaitAsync(ct);
+        if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..]))
+            return null;
         var json = await page.EvaluateAsync<string>(DetailScript).WaitAsync(ct);
         return ParseDetail(json, match);
+    }
+
+    private static bool IsMatchUrl(Uri uri, string id)
+    {
+        var path = "/football/match/" + id;
+        return uri.Scheme == "https" && uri.Host == "www.varzesh3.ir"
+            && (uri.AbsolutePath == path || uri.AbsolutePath.StartsWith(path + "/", StringComparison.Ordinal));
     }
 
     internal static List<MatchDto> ParseCalendar(string json)
@@ -169,9 +318,10 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright) : IV
     internal static MatchDto? ParseDetail(string json, MatchDto previous)
     {
         var row = JsonSerializer.Deserialize<DetailRow>(json, Json);
-        if (row == null || string.IsNullOrWhiteSpace(row.Home) || string.IsNullOrWhiteSpace(row.Away)
-            || row.Home != previous.HomeTeam || row.Away != previous.AwayTeam)
+        if (row == null || string.IsNullOrWhiteSpace(row.Home) || string.IsNullOrWhiteSpace(row.Away))
             return null;
+        // The caller verifies the exact source match ID in the loaded URL. Names
+        // can differ slightly between the calendar and detail page. Keep calendar names.
         var current = previous.Copy();
         current.Status = ParseStatus(row.Status, row.Live);
         if (current.Status == MatchStatus.Unknown || current.Status == MatchStatus.Upcoming && previous.Status.IsInProgress())

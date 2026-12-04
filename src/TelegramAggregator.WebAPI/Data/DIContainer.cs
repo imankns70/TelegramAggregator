@@ -10,6 +10,11 @@ namespace TelegramAggregator.WebAPI.Data
         {
             services.AddScoped<INewsRepository, NewsRepository>();
             services.AddScoped<ILiveBoardRepository, LiveBoardRepository>();
+            services.AddHttpClient("Varzesh3Calendar", client => client.Timeout = TimeSpan.FromSeconds(4))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+                {
+                    AutomaticDecompression = System.Net.DecompressionMethods.All
+                });
             services.AddScoped<IVarzesh3LiveBoardService, Varzesh3LiveBoardService>();
             services.AddScoped<ILiveBoardMessageFormatter, LiveBoardMessageFormatter>();
             return services;

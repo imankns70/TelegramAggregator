@@ -77,7 +77,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             html.Append($"<p>{title}<br>📅 {DayDate(date)}<br>");
             html.Append($"🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.");
             if (lastFetch is { } time)
-                html.Append($"<br>🕒 آخرین به‌روزرسانی {FormatClock(time)}");
+                html.Append($"<br>🕒 آخرین به‌روزرسانی {ToPersianNumerals(LiveBoardMatchDay.ToTehran(time).ToString("HH:mm:ss"))}");
             html.AppendLine("</p>");
 
             if (live.Count > 0)

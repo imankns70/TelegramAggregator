@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging.Abstractions;
+using TelegramAggregator.WebAPI.BackgroundServices;
 using TelegramAggregator.WebAPI.Infrastructure;
 using TelegramAggregator.WebAPI.Models;
 using TelegramAggregator.WebAPI.Models.Entities;
@@ -713,6 +714,37 @@ public class Program
         string Observation(string active, JsonElement[] fixtures, string[] headers, bool empty = false) =>
             JsonSerializer.Serialize(new { active, rows = fixtures, dateHeaders = headers,
                 sportsMatchCount = fixtures.Length, empty });
+        const string apiCalendar = """
+            [
+              {"id":6,"title":"لیگ برتر ایران - هفته 15","sport":1,"link":"/football/league/6/test","dates":[
+                {"date":"1405/09/12","matches":[{"id":486217,"startOnUtc":"2026-12-03T12:45:00Z","time":"16:15",
+                  "status":7,"statusTitle":"نتیجه نهایی","host":{"name":"ذوب آهن"},"guest":{"name":"استقلال"},
+                  "goals":{"host":1,"guest":2},"link":"/football/match/486217/test"}]},
+                {"date":"1405/09/14","matches":[{"id":486216,"startOnUtc":"2026-12-05T12:45:00Z","time":"16:15",
+                  "status":1,"host":{"name":"ملوان"},"guest":{"name":"شمس آذر قزوین"},"link":"/football/match/486216/test"}]}]},
+              {"id":209,"title":"بسکتبال","sport":4,"link":"/basketball/league/209/test","dates":[
+                {"date":"1405/09/14","matches":[{"id":9}]}]}
+            ]
+            """;
+        Check(Varzesh3LiveBoardService.TryParseApiCalendar(apiCalendar, new DateOnly(2026, 12, 3), out var apiYesterday)
+            && apiYesterday.Count == 1 && apiYesterday[0].Status == MatchStatus.Finished
+            && apiYesterday[0].HomeScore == 1 && apiYesterday[0].AwayScore == 2,
+            "The public JSON calendar supplies the previous day's verified football results");
+        Check(Varzesh3LiveBoardService.TryParseApiCalendar(apiCalendar, new DateOnly(2026, 12, 5), out var apiTomorrow)
+            && apiTomorrow.Count == 1 && apiTomorrow[0].Status == MatchStatus.Upcoming
+            && apiTomorrow[0].HomeTeam == "ملوان", "The JSON calendar supplies tomorrow without mixing other sports");
+        Check(!Varzesh3LiveBoardService.TryParseApiCalendar(apiCalendar, new DateOnly(2026, 12, 4), out _),
+            "An API response without the requested date is not a successful calendar");
+        var refreshNow = DateTimeOffset.Parse("2026-12-04T10:00:07Z");
+        Check(LiveBoardBackgroundService.ShouldFetchCalendar(null, refreshNow)
+            && !LiveBoardBackgroundService.ShouldFetchCalendar(refreshNow.AddHours(-2), refreshNow)
+            && LiveBoardBackgroundService.ShouldFetchCalendar(refreshNow.AddDays(-1), refreshNow),
+            "Successful daily calendars are not fetched again until the next Tehran day");
+        Check(LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Live }, refreshNow)
+            && LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Upcoming, StartUtc = refreshNow }, refreshNow)
+            && !LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Upcoming, StartUtc = refreshNow.AddMinutes(1) }, refreshNow)
+            && !LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Finished }, refreshNow),
+            "Only live games and due kickoff probes use the live polling loop");
         var todayDate = new DateOnly(2026, 12, 4);
         var tomorrowDate = todayDate.AddDays(1);
         var yesterdayDate = todayDate.AddDays(-1);
@@ -781,6 +813,8 @@ public class Program
         }).ToList();
         List<MatchDto> allFixtures = [current!, matches[2], ..tomorrow, ..todaysSchedule, ..yesterdaysResults];
         var board = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now, 10, new HashSet<int> { -1, 0, 1 });
+        var preciseTime = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now.AddSeconds(7), 10, new HashSet<int>());
+        Check(preciseTime.Contains("آخرین به‌روزرسانی ۱۳:۳۰:۰۷"), "The board shows the actual data-fetch seconds in Tehran time");
         Check(!board.Contains("ورزش سه") && !board.Contains("━━━━━━━━━━━━") && board.Contains("<blockquote>")
             && board.Contains("اف سی توکیو"), "Single rich board preserves source names and Telegram quotes");
         Check(board.Contains("<details><summary>📅 بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
