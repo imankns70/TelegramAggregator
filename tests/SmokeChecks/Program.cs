@@ -331,11 +331,11 @@ public class Program
             Events = [new MatchEvent { Type = "goal", Team = "تراکتور", Minute = 37 }]
         };
         var separated = formatter.Format([secondLiveMatch, liveMatch], null);
-        var cards = separated.ReplaceLineEndings("\n").Split("</blockquote>\n\n━━━━━━━━━━━━\n\n<blockquote>");
+        var cards = separated.ReplaceLineEndings("\n").Split("</blockquote>\n\n<blockquote>");
         Check(cards.Length == 2 && cards[0].Contains("<blockquote>") && cards[0].Contains("<b>سپاهان</b> · ⚽ ۴۳′ · 🟥 ۶۸′")
             && !cards[0].Contains("تراکتور") && cards[1].Contains("<b>استقلال ۰–۱ تراکتور</b>")
             && cards[1].Contains("<b>تراکتور</b> · ⚽ ۳۷′") && cards[1].EndsWith("</blockquote>")
-            && !cards[1].Contains("سپاهان"), "A separator keeps two live matches and their events in separate quotes");
+            && !cards[1].Contains("سپاهان") && !separated.Contains("━━━━━━━━━━━━"), "Telegram quotes separate live matches without a drawn line");
         var fallbackMatch = new MatchDto
         {
             StartUtc = liveMatch.StartUtc,
@@ -403,8 +403,8 @@ public class Program
             formatter.Format(Enumerable.Repeat(liveMatch, count).ToList(), null))
             .First(text => !text.Contains("📊") && !text.Contains("بازی دیگر در این پیام جا نشد"));
         Check(denseBoard.Contains("<b>پرسپولیس</b> · ⚽ ۱۸′"), "Long boards drop statistics before match events");
-        Check(denseBoard.Contains("━━━━━━━━━━━━") && denseBoard.Contains("</blockquote>"),
-            "The compact live board retains match quotes and separators");
+        Check(!denseBoard.Contains("━━━━━━━━━━━━") && denseBoard.Contains("</blockquote>"),
+            "The compact live board retains Telegram quotes without drawn separators");
 
         var halftimeMatch = new MatchDto
         {
@@ -470,7 +470,7 @@ public class Program
             Status = MatchStatus.Upcoming
         };
         var upText = formatter.Format(new List<MatchDto> { upcomingMatch }, DateTimeOffset.UtcNow);
-        Check(upText.Contains("ناتینگهام فارست – چلسی"), "Upcoming match translates FotMob team names");
+        Check(upText.Contains("Nottingham Forest – Chelsea"), "Upcoming match displays the provided team names unchanged");
         Check(upText.Contains("۱۶:۱۵") && upText.Contains("📅 <b>برنامهٔ بازی‌های امروز</b>")
             && upText.Contains("🇬🇧 <b>لیگ برتر انگلیس</b>"), "Upcoming view uses Persian time and styled sections");
         Check(PersianTeamNames.Translate("Borussia Mönchengladbach") == "بوروسیا مونشن‌گلادباخ"
@@ -484,11 +484,10 @@ public class Program
             Status = MatchStatus.Upcoming
         };
         var localizedTeams = formatter.Format([knownTeamsMatch], null);
-        Check(localizedTeams.Contains("بایرن مونیخ – الغرافه"), "Board uses Persian spellings for known provider variants");
+        Check(localizedTeams.Contains("FC Bayern München – Al‑Gharafa SC"), "Board leaves provider team names unchanged");
         knownTeamsMatch.AwayTeam = "Futbol Žilina";
         var unknownTeam = formatter.Format([knownTeamsMatch], null);
-        Check(unknownTeam.Contains("بایرن مونیخ – " + PersianTeamNames.Translate("Futbol Žilina"))
-            && !unknownTeam.Contains("Žilina"), "An unmapped team is rendered in Persian");
+        Check(unknownTeam.Contains("FC Bayern München – Futbol Žilina"), "Board preserves unknown team spellings");
 
         var asianMatch = new MatchDto
         {
@@ -497,9 +496,9 @@ public class Program
             Events = [new MatchEvent { Type = "goal", Team = "Jeonbuk Hyundai Motors FC", Minute = 49 }]
         };
         var asianText = formatter.Format([asianMatch], null);
-        Check(asianText.Contains("<b>جونبوک هیوندای موتورز ۱–۰ گامبا اوساکا</b>")
-            && asianText.Contains("<b>جونبوک هیوندای موتورز</b> · ⚽ ۴۹′") && !asianText.Contains("Jeonbuk"),
-            "Asian team names are Persian in the score and event lines");
+        Check(asianText.Contains("<b>Jeonbuk Hyundai Motors FC ۱–۰ Gamba Osaka</b>")
+            && asianText.Contains("<b>Jeonbuk Hyundai Motors FC</b> · ⚽ ۴۹′"),
+            "Provider names remain unchanged in score and event lines");
         var namesFromOtherCompetitions = new Dictionary<string, string>
         {
             ["Bodø/Glimt"] = "بودو گلیمت", ["FK Qarabağ"] = "قره‌باغ", ["Club Brugge KV"] = "کلوب بروژ",
@@ -514,9 +513,8 @@ public class Program
         asianMatch.Events[0].Team = "Łódź FC";
         var normalized = WebUtility.HtmlDecode(formatter.Format([asianMatch], null)
             .Replace("<b>", "").Replace("</b>", "").Replace("<blockquote>", "").Replace("</blockquote>", ""));
-        Check(normalized.Contains("جونبوک هیوندای موتورز") && normalized.Contains("لودز اف‌سی · ⚽ ۴۹′")
-            && !System.Text.RegularExpressions.Regex.IsMatch(normalized, "[A-Za-zŁóźＦＣ]"),
-            "Mixed cached names and unknown team names are Persian in the entire rendered board");
+        Check(normalized.Contains("Jeonbuk Hyundai Motors FC") && normalized.Contains("Łódź FC · ⚽ ۴۹′")
+            && normalized.Contains("Łódź ＦＣ"), "Original team and event names are not transliterated or replaced");
         var midnightUtc = DateTimeOffset.Parse("2026-11-27T20:30:00Z");
         var beforeMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc.AddSeconds(-1));
         var afterMidnight = LiveBoardMatchDay.GetUtcBounds(midnightUtc);
@@ -547,12 +545,12 @@ public class Program
         };
         var finText = formatter.Format(new List<MatchDto> { finishedMatch }, DateTimeOffset.UtcNow);
         Check(finText.Contains("پایان"), "Finished status shown");
-        Check(finText.Contains("بایرن مونیخ <b>۳–۲</b> بوروسیا دورتموند"),
-            "The board corrects old Persian spellings in persisted results");
+        Check(finText.Contains("بایرن <b>۳–۲</b> دورتموند"),
+            "The board preserves the source spelling in persisted results");
         upcomingMatch.StartUtc = DateTimeOffset.Parse("2026-11-27T20:00:00Z");
         var mixed = formatter.Format([liveMatch, finishedMatch, upcomingMatch], null, boardTime: checkedAt);
         Check(mixed.Contains("برنامهٔ بازی‌های امروز") && mixed.Contains("دقیقهٔ ۷۲")
-            && mixed.Contains("پایان") && mixed.Contains("۲۳:۳۰") && mixed.Contains("ناتینگهام فارست – چلسی"),
+            && mixed.Contains("پایان") && mixed.Contains("۲۳:۳۰") && mixed.Contains("Nottingham Forest – Chelsea"),
             "Today's schedule displays a 23:30 fixture and a final result alongside a live match");
         var refreshed = formatter.Format([upcomingMatch], checkedAt.AddMinutes(5), boardTime: checkedAt);
         Check(refreshed.Contains("آخرین به‌روزرسانی ۱۶:۰۵") && !refreshed.Contains("به وقت تهران") && refreshed.Contains("۲۳:۳۰")
@@ -566,7 +564,7 @@ public class Program
         var quote = combined.IndexOf("<blockquote expandable>", StringComparison.Ordinal);
         Check(quote > 0 && combined[..quote].Contains("بازی‌های زنده")
             && combined[quote..].Contains("پنجشنبه ۵ آذر ۱۴۰۵")
-            && combined[quote..].Contains("بایرن مونیخ <b>۳–۲</b> بوروسیا دورتموند")
+            && combined[quote..].Contains("بایرن <b>۳–۲</b> دورتموند")
             && !combined[quote..].Contains("⚽ گل")
             && !combined[quote..].Contains("مالکیت توپ")
             && combined.EndsWith("</blockquote>", StringComparison.Ordinal),
@@ -692,8 +690,8 @@ public class Program
         var row = board.IndexOf("دقیقهٔ ۶۵", StringComparison.Ordinal);
         Check(row >= 0 && !LiveBoardUpdates.IsEarlierMatchState(match, known) && LiveBoardUpdates.IsEarlierMatchState(known, match)
             && LiveBoardUpdates.IsEarlierMatchState(new MatchDto { Status = MatchStatus.Halftime }, match)
-            && board.IndexOf("<b>پرسپولیس</b> · ⚽ ۲۵′ · 🟨 ۶۲′", StringComparison.Ordinal) > row
-            && board.IndexOf("<b>سپاهان</b> · 🟥 ۴۰′ · 🔄 ۶۴′", StringComparison.Ordinal) > row,
+            && board.IndexOf("<b>Persepolis</b> · ⚽ ۲۵′ · 🟨 ۶۲′", StringComparison.Ordinal) > row
+            && board.IndexOf("<b>Sepahan</b> · 🟥 ۴۰′ · 🔄 ۶۴′", StringComparison.Ordinal) > row,
             "Minute 65 supersedes minute 60 and shows reported cards and substitutions under the match immediately");
     }
 
@@ -743,6 +741,9 @@ public class Program
             StartUtc = matches[1].StartUtc.AddMinutes(i)
         }).ToList();
         var pages = LiveBoardMessageFormatter.FormatSourcePages([current!, matches[2], ..tomorrow], now, now, 10, new HashSet<int>());
+        Check(pages.All(p => !p.Content.Contains("ورزش سه") && !p.Content.Contains("━━━━━━━━━━━━"))
+            && pages.Any(p => p.Content.Contains("<blockquote>") && p.Content.Contains("اف سی توکیو")),
+            "Source board remains unbranded, preserves original names and uses Telegram quotes");
         Check(pages.Any(p => p.DayOffset == -1) && pages.Any(p => p.DayOffset == 0) && pages.Count(p => p.DayOffset == 1) > 1,
             "Three dates are presented and large schedules are paginated");
         Check(tomorrow.All(m => pages.Any(p => p.Content.Contains(m.HomeTeam)

@@ -15,7 +15,6 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 {
     private const int MessageLimit = 4096;
     private const string RightToLeft = "\u200F";
-    private const string LiveMatchSeparator = "━━━━━━━━━━━━";
 
     public string Format(List<MatchDto> matches, DateTimeOffset? lastFetch,
         int liveRefreshSeconds = LiveBoardSettings.DefaultLiveRefreshSeconds, DateTimeOffset? boardTime = null,
@@ -58,7 +57,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
             var title = offset == 0 && dayMatches.Any(m => m.Status.IsInProgress())
                 ? "🟢 <b>بورد زندهٔ فوتبال</b>" : $"⚽ <b>بازی‌های {label}</b>";
-            var heading = $"{title} · ورزش سه\n📅 {ToPersianNumerals(date.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")))}";
+            var heading = $"{title}\n📅 {ToPersianNumerals(date.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")))}";
             if (offset == 0)
                 heading += $"\n🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.";
             if (offset == 0 && lastFetch is { } time)
@@ -172,7 +171,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                     text.AppendLine(section.Key.IsLive ? "\n🟢 <b>بازی‌های زنده</b>" : $"\n📅 <b>برنامهٔ بازی‌های {dayLabel}</b>");
                 }
 
-                var name = HtmlEncode(PersianTeamNames.Translate(section.Key.CompetitionName));
+                var name = HtmlEncode(section.Key.CompetitionName);
                 text.AppendLine($"\n{section.Key.Icon} <b>{name}</b>");
                 var firstMatch = true;
                 foreach (var row in section.Take(remaining))
@@ -181,8 +180,6 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                     {
                         if (!firstMatch)
                         {
-                            text.AppendLine();
-                            text.AppendLine(LiveMatchSeparator);
                             text.AppendLine();
                         }
                         text.AppendLine(FormatLiveMatch(row.Match, withEvents, withStatistics, withHighlights, keyEventsOnly));
@@ -207,8 +204,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static string FormatLiveMatch(MatchDto match, bool withEvents, bool withStatistics,
         bool withHighlights, bool keyEventsOnly)
     {
-        var home = TeamName(match.HomeTeam, match.HomeTeamFa, "میزبان");
-        var away = TeamName(match.AwayTeam, match.AwayTeamFa, "مهمان");
+        var home = HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
+        var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
         var highlighted = withHighlights && match.RecentEvents.Count > 0;
         var marker = highlighted ? "✨ " : "";
         var text = new StringBuilder($"<blockquote>{RightToLeft}{marker}<b>{home} {FormatScore(match)} {away}</b>");
@@ -239,8 +236,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     private static string FormatMatchLine(MatchDto match)
     {
-        var home = TeamName(match.HomeTeam, match.HomeTeamFa, "میزبان");
-        var away = TeamName(match.AwayTeam, match.AwayTeamFa, "مهمان");
+        var home = HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
+        var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
         var time = FormatTimePart(match);
         if (match.Status is MatchStatus.Upcoming or MatchStatus.Postponed or MatchStatus.Cancelled or MatchStatus.Unknown)
             return $"{RightToLeft}<b>{time}</b> · {home} – {away}";
@@ -272,9 +269,9 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             _ => ("📣", "رویداد بازی")
         };
         var team = string.IsNullOrWhiteSpace(e.Team) ? "" : $" {EventTeam(e.Team, match)}";
-        var player = string.IsNullOrWhiteSpace(e.Player) ? "" : $" · {HtmlEncode(PersianTeamNames.Translate(e.Player))}";
+        var player = string.IsNullOrWhiteSpace(e.Player) ? "" : $" · {HtmlEncode(e.Player)}";
         if (e.Type == "substitution" && !string.IsNullOrWhiteSpace(e.OtherPlayer))
-            player += $" به‌جای {HtmlEncode(PersianTeamNames.Translate(e.OtherPlayer))}";
+            player += $" به‌جای {HtmlEncode(e.OtherPlayer)}";
         var minute = e.Minute > 0 ? $" · {ToPersianNumerals(e.DisplayMinute)}′" : "";
         var label = isNew ? $"<b>تازه · {description}{team}</b>" : description + team;
         text.AppendLine($"{RightToLeft}{icon} {label}{player}{minute}");
@@ -332,16 +329,10 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
     private static string EventTeam(string team, MatchDto match)
     {
         if (string.Equals(team, match.HomeTeam, StringComparison.OrdinalIgnoreCase))
-            return TeamName(match.HomeTeam, match.HomeTeamFa, "میزبان");
+            return HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
         if (string.Equals(team, match.AwayTeam, StringComparison.OrdinalIgnoreCase))
-            return TeamName(match.AwayTeam, match.AwayTeamFa, "مهمان");
-        return TeamName(team, "", "تیم نامشخص");
-    }
-
-    private static string TeamName(string original, string persian, string fallback)
-    {
-        var name = string.IsNullOrWhiteSpace(original) ? fallback : original;
-        return HtmlEncode(PersianTeamNames.TranslateTeam(name, persian));
+            return HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
+        return HtmlEncode(string.IsNullOrWhiteSpace(team) ? "تیم نامشخص" : team);
     }
 
     private static string FormatTimePart(MatchDto match) => match.Status switch
@@ -408,6 +399,6 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             _ => c
         }));
 
-    private static string HtmlEncode(string text) => ToPersianNumerals(text)
+    private static string HtmlEncode(string text) => (text ?? "")
         .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 }
