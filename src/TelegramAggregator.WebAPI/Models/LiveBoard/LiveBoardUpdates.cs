@@ -4,6 +4,19 @@ internal static class LiveBoardUpdates
 {
     private static readonly TimeSpan HighlightDuration = TimeSpan.FromMinutes(2);
 
+    internal static void ObserveLiveProgress(MatchDto current, MatchDto? previous, DateTimeOffset observedAt)
+    {
+        if (!current.Status.IsInProgress()) return;
+        var changed = previous == null || current.Status != previous.Status || current.Minute != previous.Minute
+            || current.HomeScore != previous.HomeScore || current.AwayScore != previous.AwayScore
+            || current.Events.FirstOrDefault(e => e.Type == "status")?.ExtraMinute != previous.Events.FirstOrDefault(e => e.Type == "status")?.ExtraMinute;
+        current.LastLiveProgressUtc = changed ? observedAt : previous!.LastLiveProgressUtc ?? observedAt;
+    }
+
+    internal static bool IsLiveStatusStale(MatchDto match, DateTimeOffset now) =>
+        match.Status.IsInProgress() && match.LastLiveProgressUtc is { } last
+        && now - last > TimeSpan.FromMinutes(match.Status == MatchStatus.Halftime ? 25 : 5);
+
     public static bool IsEarlierMatchState(MatchDto current, MatchDto previous)
     {
         if (previous == null)

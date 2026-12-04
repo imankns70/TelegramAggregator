@@ -29,6 +29,7 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<string, DateTimeOffset> _apiSuccess = new();
     private readonly Dictionary<string, DateTimeOffset> _eventApiSuccess = new();
     private Task? _tabCleanupTask;
+    private Task? _publishTask;
     private Task<DaySnapshot?>? _liveScoresTask;
     private DateTimeOffset _liveScoresAttempted;
     private DateTimeOffset? _lastSuccessfulDataFetch;
@@ -116,7 +117,11 @@ public class LiveBoardBackgroundService(
             var stored = await repo.GetStateAsync(SnapshotKey(date), ct);
             _loadedDates.Add(date);
             if (stored != null && JsonSerializer.Deserialize<DaySnapshot>(stored) is { } snapshot)
+            {
+                foreach (var m in snapshot.Matches.Where(m => m.Status.IsInProgress() && m.LastLiveProgressUtc == null))
+                    m.LastLiveProgressUtc = snapshot.FetchedAt;
                 _days[date] = snapshot;
+            }
         }
 
         var previous = AllMatches(now).ToDictionary(m => m.SourceMatchId);
@@ -140,10 +145,14 @@ public class LiveBoardBackgroundService(
             var matches = fresh.Matches.Select(match =>
             {
                 if (!previous.TryGetValue(match.SourceMatchId, out var prior) || prior.StartUtc != match.StartUtc)
+                {
+                    LiveBoardUpdates.ObserveLiveProgress(match, null, fresh.FetchedAt);
                     return match;
+                }
                 if (LiveBoardUpdates.IsEarlierMatchState(match, prior) ||
                     match.Status == MatchStatus.Unknown && prior.Status != MatchStatus.Unknown)
                     return prior.Copy();
+                LiveBoardUpdates.ObserveLiveProgress(match, prior, fresh.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(match, prior);
                 LiveBoardUpdates.UpdateHighlights(match, prior, fresh.FetchedAt);
                 return match;
@@ -191,8 +200,11 @@ public class LiveBoardBackgroundService(
                     var merged = snapshot.Matches.Select(prior =>
                     {
                         if (!ShouldPollMatch(prior, now) || !byId.TryGetValue(prior.SourceMatchId, out var fresh)
-                            || fresh.StartUtc != prior.StartUtc || fresh.Status == MatchStatus.Unknown
+                            || ToDate(fresh.StartUtc) != date || fresh.Status == MatchStatus.Unknown
                             || LiveBoardUpdates.IsEarlierMatchState(fresh, prior)) return prior;
+                        // Source match ID and calendar date are authoritative; kickoff can be corrected.
+                        fresh.StartUtc = prior.StartUtc;
+                        LiveBoardUpdates.ObserveLiveProgress(fresh, prior, scores.FetchedAt);
                         LiveBoardUpdates.PreserveMatchDetails(fresh, prior);
                         LiveBoardUpdates.UpdateHighlights(fresh, prior, scores.FetchedAt);
                         RecordSuccessfulFetch(scores.FetchedAt);
@@ -244,6 +256,7 @@ public class LiveBoardBackgroundService(
                 if (update.HasDetailedEvents && result.Match.HasDetailedEvents &&
                     result.Match.HomeScore == update.HomeScore && result.Match.AwayScore == update.AwayScore)
                     _eventApiSuccess[id] = result.FetchedAt;
+                LiveBoardUpdates.ObserveLiveProgress(update, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(update, prior);
                 LiveBoardUpdates.UpdateHighlights(update, prior, result.FetchedAt);
                 detailed[id] = update;
@@ -268,9 +281,12 @@ public class LiveBoardBackgroundService(
             if (pageMatch.StartUtc != prior.StartUtc) continue;
             var apiFresh = _apiSuccess.TryGetValue(id, out var apiAt) && now - apiAt < interval + interval;
             var merged = prior.Copy();
-            if (!apiFresh && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior) && pageMatch.Status != MatchStatus.Unknown)
+            if ((!apiFresh || pageMatch.Status is MatchStatus.Finished or MatchStatus.Cancelled or MatchStatus.Postponed
+                    || LiveBoardUpdates.IsLiveStatusStale(prior, now))
+                && !LiveBoardUpdates.IsEarlierMatchState(pageMatch, prior) && pageMatch.Status != MatchStatus.Unknown)
             {
                 merged = pageMatch;
+                LiveBoardUpdates.ObserveLiveProgress(merged, prior, result.FetchedAt);
                 LiveBoardUpdates.PreserveMatchDetails(merged, prior);
                 LiveBoardUpdates.UpdateHighlights(merged, prior, result.FetchedAt);
                 RecordSuccessfulFetch(result.FetchedAt);
@@ -339,6 +355,10 @@ public class LiveBoardBackgroundService(
         if (ToDate(DateTimeOffset.UtcNow) != today) return;
         var matchesToShow = AllMatches(now).Select(m =>
         {
+            if (m.Status.IsInProgress() && m.LastLiveProgressUtc == null)
+            {
+                m.LastLiveProgressUtc = _days[ToDate(m.StartUtc)].FetchedAt;
+            }
             if (m.RecentEventsUntil > now || m.RecentEvents.Count == 0) return m;
             var copy = m.Copy();
             copy.RecentEvents = [];
@@ -359,7 +379,9 @@ public class LiveBoardBackgroundService(
         if (lastFetch == null && _days.Count == 0) return;
         var content = LiveBoardMessageFormatter.FormatSourceBoard(matchesToShow, now, lastFetch,
             settings.LiveRefreshSeconds, incomplete);
-        await PublishBoardAsync(scope.ServiceProvider, repo, settings, content, ct);
+        // Telegram edits have their own bounded task, so a slow edit cannot stop fetching scores.
+        if (_publishTask == null || _publishTask.IsCompleted)
+            _publishTask = PublishLatestAsync(settings, content, ct);
     }
 
     private async Task<DaySnapshot?> FetchCalendarAsync(int offset, DateOnly date, DateOnly startedDay, CancellationToken ct)
@@ -420,7 +442,9 @@ public class LiveBoardBackgroundService(
     {
         try
         {
-            var data = await scraper.GetLiveScoresAsync(ct);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(8));
+            var data = await scraper.GetLiveScoresAsync(budget.Token);
             return data == null ? null : new DaySnapshot(DateTimeOffset.UtcNow, data);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -470,6 +494,22 @@ public class LiveBoardBackgroundService(
         || match.Status == MatchStatus.Upcoming && match.StartUtc <= now && match.StartUtc >= now.AddHours(-4);
 
     private bool HasLiveWork(DateTimeOffset now) => AllMatches(now).Any(m => ShouldPollMatch(m, now));
+
+    private async Task PublishLatestAsync(LiveBoardSettings settings, string content, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(20));
+            var repo = scope.ServiceProvider.GetRequiredService<ILiveBoardRepository>();
+            await PublishBoardAsync(scope.ServiceProvider, repo, settings, content, budget.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Live board publication failed; will retry the latest snapshot.");
+        }
+    }
 
     private async Task PublishBoardAsync(IServiceProvider services, ILiveBoardRepository repo,
         LiveBoardSettings settings, string content, CancellationToken ct)

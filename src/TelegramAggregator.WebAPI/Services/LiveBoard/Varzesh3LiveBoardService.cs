@@ -126,7 +126,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         }
     }
 
-    internal static bool TryParseApiCalendar(string json, DateOnly requested, out List<MatchDto> matches)
+    internal static bool TryParseApiCalendar(string json, DateOnly requested, out List<MatchDto> matches, bool liveOnly = false)
     {
         matches = [];
         try
@@ -138,7 +138,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             foreach (var league in document.RootElement.EnumerateArray())
             {
                 order++;
-                if (!league.TryGetProperty("dates", out var dates) || dates.ValueKind != JsonValueKind.Array) continue;
+                if (league.ValueKind != JsonValueKind.Object || !league.TryGetProperty("dates", out var dates) || dates.ValueKind != JsonValueKind.Array) continue;
                 var leagueLink = Value(league, "link");
                 var football = leagueLink.StartsWith("/football/", StringComparison.OrdinalIgnoreCase)
                     || Value(league, "sport") == "1";
@@ -149,7 +149,10 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                     hasDay = true;
                     if (!football) continue;
                     if (!dateGroup.TryGetProperty("matches", out var fixtures) || fixtures.ValueKind != JsonValueKind.Array)
+                    {
+                        if (liveOnly) continue;
                         return false;
+                    }
                     foreach (var fixture in fixtures.EnumerateArray())
                     {
                         var id = Value(fixture, "id");
@@ -158,29 +161,24 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                         var home = Value(Child(fixture, "host"), "name");
                         var away = Value(Child(fixture, "guest"), "name");
                         if (id.Length == 0 || leagueId.Length == 0 || name.Length == 0 || home.Length == 0 || away.Length == 0)
+                        {
+                            if (liveOnly) continue;
                             return false;
+                        }
                         var statusText = Value(fixture, "statusTitle");
                         var minute = Value(fixture, "liveTime");
-                        var status = Value(fixture, "status") switch
-                        {
-                            "0" or "1" => MatchStatus.Upcoming,
-                            "2" => ParseStatus(statusText, true),
-                            "4" => MatchStatus.Postponed,
-                            "5" => MatchStatus.Cancelled,
-                            "7" => MatchStatus.Finished,
-                            _ => ParseStatus(statusText, string.Equals(Value(fixture, "isLive"), "true", StringComparison.OrdinalIgnoreCase))
-                        };
+                        var status = ParseApiStatus(Value(fixture, "status"), statusText, string.Equals(Value(fixture, "isLive"), "true", StringComparison.OrdinalIgnoreCase));
                         if (!DateTimeOffset.TryParse(Value(fixture, "startOnUtc"), CultureInfo.InvariantCulture,
                                 DateTimeStyles.AssumeUniversal, out var start))
                         {
                             var time = Value(fixture, "time");
                             if (time.Length == 0 && (status is MatchStatus.Postponed or MatchStatus.Cancelled)) time = "00:00";
-                            if (!TryStart(Value(dateGroup, "date"), time, out start)) return false;
+                            if (!TryStart(Value(dateGroup, "date"), time, out start)) { if (liveOnly) continue; return false; }
                         }
                         if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) == requested.AddDays(1)) continue;
-                        if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) != requested) return false;
+                        if (DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(start).Date) != requested) { if (liveOnly) continue; return false; }
                         var link = Value(fixture, "link");
-                        if (link != "/football/match/" + id && !link.StartsWith("/football/match/" + id + "/", StringComparison.Ordinal)) return false;
+                        if (link != "/football/match/" + id && !link.StartsWith("/football/match/" + id + "/", StringComparison.Ordinal)) { if (liveOnly) continue; return false; }
                         var goals = Child(fixture, "goals");
                         var penalties = Child(fixture, "penalties");
                         var match = new MatchDto
@@ -269,7 +267,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
     {
         var date = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date);
         var json = await GetJsonAsync(PublicCalendarApi + "today", ct);
-        return json != null && TryParseApiCalendar(json, date, out var matches) ? matches : null;
+        return json != null && TryParseApiCalendar(json, date, out var matches, liveOnly: true) ? matches : null;
     }
 
     private async Task<string?> GetJsonAsync(string url, CancellationToken ct)
@@ -326,15 +324,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             if ("v3:" + Value(root, "id") != prior.SourceMatchId ||
                 Value(Child(root, "host"), "name").Length == 0 || Value(Child(root, "guest"), "name").Length == 0)
                 return null;
-            var status = Value(root, "status") switch
-            {
-                "0" or "1" => MatchStatus.Upcoming,
-                "2" => ParseStatus(Value(root, "statusTitle"), true),
-                "4" => MatchStatus.Postponed,
-                "5" => MatchStatus.Cancelled,
-                "7" => MatchStatus.Finished,
-                _ => ParseStatus(Value(root, "statusTitle"), false)
-            };
+            var status = ParseApiStatus(Value(root, "status"), Value(root, "statusTitle"), string.Equals(Value(root, "isLive"), "true", StringComparison.OrdinalIgnoreCase));
             if (status == MatchStatus.Unknown) return null;
             var current = prior.Copy();
             current.Status = status;
@@ -391,9 +381,9 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         await _tabsGate.WaitAsync(ct);
         try
         {
-            _liveContext ??= await playwright.CreateContextAsync(ct);
+            _liveContext ??= await playwright.CreateContextAsync(ct).WaitAsync(ct);
             existing = _tabs.TryGetValue(match.SourceMatchId, out var old) && !old.IsClosed;
-            page = existing ? old! : await _liveContext.NewPageAsync();
+            page = existing ? old! : await _liveContext.NewPageAsync().WaitAsync(ct);
             _tabs[match.SourceMatchId] = page;
         }
         finally { _tabsGate.Release(); }
@@ -421,7 +411,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         try
         {
             if (_tabs.Remove(id, out var page))
-                try { await page.CloseAsync(); } catch (PlaywrightException) { }
+                try { await page.CloseAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) when (ex is PlaywrightException or TimeoutException) { }
         }
         finally { _tabsGate.Release(); }
     }
@@ -542,6 +532,22 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             return true;
         }
         catch (ArgumentOutOfRangeException) { return false; }
+    }
+
+    internal static MatchStatus ParseApiStatus(string code, string title, bool live)
+    {
+        if (code == "7") return MatchStatus.Finished;
+        var explicitStatus = ParseStatus(title, false);
+        if (explicitStatus is MatchStatus.Finished or MatchStatus.Halftime or MatchStatus.Cancelled or MatchStatus.Postponed)
+            return explicitStatus;
+        return code switch
+        {
+            "0" or "1" => MatchStatus.Upcoming,
+            "2" => ParseStatus(title, true),
+            "4" => MatchStatus.Postponed,
+            "5" => MatchStatus.Cancelled,
+            _ => ParseStatus(title, live)
+        };
     }
 
     internal static MatchStatus ParseStatus(string? value, bool live)

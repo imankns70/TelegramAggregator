@@ -827,6 +827,22 @@ public class Program
             && current.Events.Any(e => e.Type == "yellowcard" && e.Team == live.AwayTeam)
             && current.Statistics?.Possession == new MatchStatistic(50, 50)
             && current.Statistics.ShotsOnTarget == new MatchStatistic(3, 2), "Varzesh3 details carry events and real stats");
+        Check(Varzesh3LiveBoardService.ParseApiStatus("2", "نتیجه نهایی", true) == MatchStatus.Finished
+            && Varzesh3LiveBoardService.ParseApiStatus("7", "زنده", true) == MatchStatus.Finished,
+            "Explicit final result overrides stale live marker");
+        var staleTime = DateTimeOffset.Parse("2026-12-04T16:50:00Z");
+        var stalled = live.Copy();
+        stalled.LastLiveProgressUtc = staleTime.AddMinutes(-10);
+        var unchanged = stalled.Copy();
+        LiveBoardUpdates.ObserveLiveProgress(unchanged, stalled, staleTime);
+        Check(LiveBoardUpdates.IsLiveStatusStale(unchanged, staleTime), "Repeated stale minute is not a new live observation");
+        var staleBoard = LiveBoardMessageFormatter.FormatSourceBoard([unchanged], staleTime, staleTime, 15, new HashSet<int>());
+        Check(!staleBoard.Contains("بازی‌های زنده") && staleBoard.Contains("وضعیت نهایی تأیید نشده"),
+            "A stalled match is removed from live presentation without inventing full time");
+        var finished = unchanged.Copy();
+        finished.Status = MatchStatus.Finished;
+        Check(!LiveBoardUpdates.IsEarlierMatchState(finished, unchanged) &&
+            LiveBoardUpdates.IsEarlierMatchState(unchanged, finished), "Confirmed full time wins over stale live responses");
         var now = DateTimeOffset.Parse("2026-12-04T10:00:00Z");
         static string PersianDigits(int n) => string.Concat(n.ToString().Select(c => (char)('۰' + c - '0')));
         var tomorrow = Enumerable.Range(1, 108).Select(i => new MatchDto
