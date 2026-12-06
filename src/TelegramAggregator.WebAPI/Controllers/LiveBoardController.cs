@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using TelegramAggregator.WebAPI.Models;
+using TelegramAggregator.WebAPI.Models.LiveBoard;
 
 namespace TelegramAggregator.WebAPI.Controllers;
 
@@ -25,6 +26,7 @@ public class LiveBoardController : ControllerBase
             channelId = s.ChannelId,
             messageId = s.MessageId,
             liveRefreshSeconds = s.LiveRefreshSeconds,
+            todayStatusRefreshSeconds = LiveBoardSettings.TodayStatusRefreshSeconds,
             offlineRefreshMinutes = s.OfflineRefreshMinutes
         });
     }

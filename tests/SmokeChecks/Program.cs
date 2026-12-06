@@ -597,7 +597,7 @@ public class Program
         var highlighted = formatter.Format([changedMatch], staleFetch, boardTime: staleFetch,
             yesterday: archive);
         var archiveDetails = highlighted.IndexOf("<blockquote expandable>", StringComparison.Ordinal);
-        Check(highlighted.IndexOf("تازه", StringComparison.Ordinal) >= 0 && archiveDetails > 0
+        Check(highlighted.Contains("✨ ⚽ ۶۴′ گل", StringComparison.Ordinal) && archiveDetails > 0
             && !highlighted.Contains("<video") && highlighted.EndsWith("</blockquote>", StringComparison.Ordinal),
             "Recent events and yesterday's results remain in the text board");
         var redCardMatch = new MatchDto
@@ -753,10 +753,16 @@ public class Program
         Check(!Varzesh3LiveBoardService.TryParseApiCalendar(apiCalendar, new DateOnly(2026, 12, 4), out _),
             "An API response without the requested date is not a successful calendar");
         var refreshNow = DateTimeOffset.Parse("2026-12-04T10:00:07Z");
-        Check(LiveBoardBackgroundService.ShouldFetchCalendar(null, refreshNow)
-            && !LiveBoardBackgroundService.ShouldFetchCalendar(refreshNow.AddHours(-2), refreshNow)
-            && LiveBoardBackgroundService.ShouldFetchCalendar(refreshNow.AddDays(-1), refreshNow),
-            "Successful daily calendars are not fetched again until the next Tehran day");
+        var previousFetch = refreshNow.AddMinutes(-5);
+        Check(LiveBoardBackgroundService.NextCalendarRefresh(-1, null, refreshNow) == refreshNow
+            && LiveBoardBackgroundService.NextCalendarRefresh(-1, previousFetch, refreshNow) == null
+            && LiveBoardBackgroundService.NextCalendarRefresh(-1, refreshNow.AddDays(-1), refreshNow) == refreshNow,
+            "Yesterday is fetched once successfully per Tehran day");
+        Check(LiveBoardBackgroundService.NextCalendarRefresh(0, null, refreshNow) == refreshNow
+            && LiveBoardBackgroundService.NextCalendarRefresh(0, previousFetch, refreshNow.AddHours(1)) == null,
+            "Today's calendar is loaded once successfully and then reused");
+        Check(LiveBoardBackgroundService.NextCalendarRefresh(1, previousFetch, refreshNow) == previousFetch.AddMinutes(20),
+            "Tomorrow's saved calendar is checked after twenty minutes");
         Check(LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Live }, refreshNow)
             && LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Upcoming, StartUtc = refreshNow }, refreshNow)
             && !LiveBoardBackgroundService.ShouldPollMatch(new MatchDto { Status = MatchStatus.Upcoming, StartUtc = refreshNow.AddMinutes(1) }, refreshNow)
@@ -892,11 +898,31 @@ public class Program
             DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(staleTime).Date), staleTime).ToList();
         Check(discovered.Count == 1 && discovered[0].LastStatusFetchedAt == staleTime,
             "The live source can discover a match missing from a cached calendar");
+        var upcoming = freshlyConfirmed.Copy();
+        upcoming.Status = MatchStatus.Upcoming;
+        upcoming.StartUtc = staleTime.AddHours(1);
+        var statusObservation = freshlyConfirmed.Copy();
+        statusObservation.Status = MatchStatus.Postponed;
+        statusObservation.HomeTeam = "Different feed name";
+        var updatedStatus = LiveBoardUpdates.ApplyScoreboardStatus(upcoming, statusObservation, staleTime);
+        Check(updatedStatus?.Status == MatchStatus.Postponed && updatedStatus.StartUtc == upcoming.StartUtc
+            && updatedStatus.HomeTeam == upcoming.HomeTeam,
+            "A status check can postpone an upcoming match while preserving its cached kickoff and team name");
+        Check(LiveBoardUpdates.ApplyScoreboardStatus(upcoming, upcoming, staleTime) == null,
+            "An unchanged upcoming status does not rewrite the saved board");
+        var liveBoard = LiveBoardMessageFormatter.FormatSourceBoard([freshlyConfirmed], staleTime, staleTime, 15, new HashSet<int>());
+        var todaySection = liveBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
+        Check(liveBoard.Contains("بازی‌های زنده") && todaySection.Contains("<b>در جریان</b>")
+            && todaySection.Contains(freshlyConfirmed.HomeTeam), "A live game stays in today's fixtures with its running status");
         Check(!LiveBoardBackgroundService.CanStartArchive([freshlyConfirmed], staleTime)
             && LiveBoardBackgroundService.CanStartArchive([archiveMatch], staleTime),
             "Archive jobs yield to live work");
         var finished = unchanged.Copy();
         finished.Status = MatchStatus.Finished;
+        var finishedBoard = LiveBoardMessageFormatter.FormatSourceBoard([finished], staleTime, staleTime, 15, new HashSet<int>());
+        todaySection = finishedBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
+        Check(todaySection.Contains("<b>اتمام</b>") && todaySection.Contains(finished.HomeTeam) && !todaySection.Contains("<b>در جریان</b>"),
+            "The same row in today's fixtures shows the finished status after full time");
         Check(!LiveBoardUpdates.IsEarlierMatchState(finished, unchanged) &&
             LiveBoardUpdates.IsEarlierMatchState(unchanged, finished), "Confirmed full time wins over stale live responses");
         var now = DateTimeOffset.Parse("2026-12-04T10:00:00Z");

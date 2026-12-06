@@ -48,7 +48,6 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var date = LiveBoardMatchDay.ToTehran(now).Date;
         var live = matches.Where(m => LiveBoardUpdates.ShouldDisplayLive(m, now))
             .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.StartUtc).ToList();
-        var scheduled = matches.Where(m => !LiveBoardUpdates.ShouldDisplayLive(m, now)).ToList();
 
         // Prefer full details; if an exceptionally large calendar approaches Telegram's
         // rich-message limits, compact the live statistics before removing any fixture.
@@ -76,7 +75,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             var html = new StringBuilder();
             var title = live.Count > 0 ? "🟢 <b>بورد زندهٔ فوتبال</b>" : "⚽ <b>فوتبال امروز</b>";
             html.Append($"<p>{title}<br>📅 {DayDate(date)}<br>");
-            html.Append($"🔄 هنگام بازی، وضعیت حدود هر {ToPersianNumerals(Math.Max(1, refreshSeconds).ToString())} ثانیه بررسی می‌شود.");
+            var refresh = ToPersianNumerals(Math.Max(1, refreshSeconds).ToString());
+            html.Append($"🔄 وضعیت بازی‌های امروز حدود هر {refresh} ثانیه بررسی می‌شود.");
             if (lastFetch is { } time)
                 html.Append($"<br>🕒 آخرین به‌روزرسانی {ToPersianNumerals(LiveBoardMatchDay.ToTehran(time).ToString("HH:mm:ss"))}");
             html.AppendLine("</p>");
@@ -101,7 +101,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
             void AppendDay(int offset, string label, bool collapse)
             {
                 var day = date.AddDays(offset);
-                var dayMatches = scheduled.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == day)
+                var dayMatches = matches.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == day
+                        && (offset == 0 || !LiveBoardUpdates.ShouldDisplayLive(m, now)))
                     .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.CompetitionName)
                     .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
                 var heading = $"📅 بازی‌های {label} · {DayDate(day)}";
@@ -128,7 +129,15 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                         if (!compactGroups) html.Append("<p>");
                         html.Append($"{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b>");
                         foreach (var match in group)
-                            html.Append("<br>").Append(FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now)));
+                        {
+                            var status = offset == 0 ? match.Status switch
+                            {
+                                MatchStatus.Finished => "اتمام",
+                                _ when LiveBoardUpdates.ShouldDisplayLive(match, now) => "در جریان",
+                                _ => null
+                            } : null;
+                            html.Append("<br>").Append(FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now), status));
+                        }
                         if (!compactGroups) html.AppendLine("</p>");
                         else html.Append("<br><br>");
                     }
@@ -288,11 +297,11 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         ToPersianNumerals(LiveBoardMatchDay.ToTehran(LiveBoardMatchDay.GetUtcBounds(time).Start)
             .ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")));
 
-    private static string FormatMatchLine(MatchDto match, bool stale = false)
+    private static string FormatMatchLine(MatchDto match, bool stale = false, string? status = null)
     {
         var home = HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
         var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
-        var time = stale ? "وضعیت نهایی تأیید نشده" : FormatTimePart(match);
+        var time = status ?? (stale ? "وضعیت نهایی تأیید نشده" : FormatTimePart(match));
         if (match.Status is MatchStatus.Upcoming or MatchStatus.Postponed or MatchStatus.Cancelled or MatchStatus.Unknown)
             return $"{RightToLeft}<b>{time}</b> · {home} – {away}";
 

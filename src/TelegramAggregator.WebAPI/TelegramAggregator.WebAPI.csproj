@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SmokeChecks" />
     <Compile Remove="Channels\**" />
     <Content Remove="Channels\**" />
     <EmbeddedResource Remove="Channels\**" />

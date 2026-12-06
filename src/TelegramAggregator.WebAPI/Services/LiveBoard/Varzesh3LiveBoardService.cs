@@ -13,32 +13,31 @@ public interface IVarzesh3LiveBoardService
     Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct);
     Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct);
     Task<MatchDto?> GetArchivedStatisticsAsync(MatchDto match, CancellationToken ct);
-    Task RetainLiveTabsAsync(IReadOnlySet<string> ids);
     Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct);
 }
 
 public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHttpClientFactory clients,
     ILogger<Varzesh3LiveBoardService> logger) : IVarzesh3LiveBoardService, IAsyncDisposable
 {
-    private readonly SemaphoreSlim _tabsGate = new(1);
-    private readonly Dictionary<string, IPage> _tabs = new();
-    private IBrowserContext? _liveContext;
+    private readonly object _liveContextGate = new();
+    private Task<IBrowserContext>? _liveContextTask;
     private readonly object _apiCooldownGate = new();
-    private DateTimeOffset _apiRetryAfter;
+    private readonly Dictionary<string, DateTimeOffset> _apiRetryAfter = new();
     private DateTimeOffset _visibleRetryAfter;
-    private bool ApiCoolingDown
+    private bool ApiCoolingDown(string endpoint)
     {
-        get { lock (_apiCooldownGate) return DateTimeOffset.UtcNow < _apiRetryAfter; }
+        lock (_apiCooldownGate)
+            return DateTimeOffset.UtcNow < _apiRetryAfter.GetValueOrDefault(endpoint);
     }
 
-    private void PauseApi(TimeSpan delay, int status)
+    private void PauseApi(string endpoint, TimeSpan delay, int status)
     {
         lock (_apiCooldownGate)
         {
             var until = DateTimeOffset.UtcNow + delay;
-            if (until <= _apiRetryAfter) return;
-            _apiRetryAfter = until;
-            logger.LogWarning("Varzesh3 API HTTP {Status}; suspending API requests until {RetryAt:O}.", status, until);
+            if (until <= _apiRetryAfter.GetValueOrDefault(endpoint)) return;
+            _apiRetryAfter[endpoint] = until;
+            logger.LogWarning("Varzesh3 API HTTP {Status}; suspending {Endpoint} until {RetryAt:O}.", status, endpoint, until);
         }
     }
     private const string MatchApi = "https://web-api.varzesh3.com/v2.0/football/matches/";
@@ -51,10 +50,11 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         var label = offset switch { -1 => "دیروز", 0 => "امروز", 1 => "فردا", _ => throw new ArgumentOutOfRangeException(nameof(offset)) };
         var requested = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(DateTimeOffset.UtcNow).Date.AddDays(offset));
         var endpoint = offset == 0 ? "today" : offset.ToString(CultureInfo.InvariantCulture);
-        var json = await GetJsonAsync(PublicCalendarApi + endpoint, ct);
+        var url = PublicCalendarApi + endpoint;
+        var json = await GetJsonAsync(url, ct);
         if (json != null && TryParseApiCalendar(json, requested, out var direct) && direct.Count > 0)
             return direct;
-        if (ApiCoolingDown)
+        if (ApiCoolingDown(url))
             throw new InvalidOperationException("Varzesh3 API is temporarily unavailable; calendar refresh deferred.");
         logger.LogWarning("Varzesh3 JSON calendar {Date} did not return a validated day.", requested);
         return await GetDayViaPageAsync(label, endpoint, requested, ct);
@@ -310,7 +310,8 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
 
     private async Task<string?> GetJsonAsync(string url, CancellationToken ct)
     {
-        if (ApiCoolingDown) return null;
+        var endpoint = url.StartsWith(MatchApi, StringComparison.Ordinal) ? MatchApi : url;
+        if (ApiCoolingDown(endpoint)) return null;
         try
         {
             using var client = clients.CreateClient("Varzesh3Calendar");
@@ -325,15 +326,15 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
             {
                 var retry = response.Headers.RetryAfter;
                 var delay = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : TimeSpan.FromMinutes(5));
-                PauseApi(delay > TimeSpan.FromMinutes(5) ? delay : TimeSpan.FromMinutes(5), code);
+                PauseApi(endpoint, delay > TimeSpan.FromMinutes(5) ? delay : TimeSpan.FromMinutes(5), code);
             }
-            else if (code >= 500) PauseApi(TimeSpan.FromSeconds(60), code);
+            else if (code >= 500) PauseApi(endpoint, TimeSpan.FromSeconds(60), code);
             return null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Varzesh3 JSON request unavailable.");
-            PauseApi(TimeSpan.FromSeconds(30), 0);
+            PauseApi(endpoint, TimeSpan.FromSeconds(30), 0);
             return null;
         }
     }
@@ -438,23 +439,22 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         if (!match.SourceMatchId.StartsWith("v3:", StringComparison.Ordinal)
             || !Uri.TryCreate(match.DetailUrl, UriKind.Absolute, out var uri)
             || !IsMatchUrl(uri, match.SourceMatchId[3..])) return null;
-        IPage page;
-        bool existing;
-        await _tabsGate.WaitAsync(ct);
-        try
+
+        Task<IBrowserContext> contextTask;
+        lock (_liveContextGate)
         {
-            _liveContext ??= await playwright.CreateContextAsync(ct).WaitAsync(ct);
-            existing = _tabs.TryGetValue(match.SourceMatchId, out var old) && !old.IsClosed;
-            page = existing ? old! : await _liveContext.NewPageAsync().WaitAsync(ct);
-            _tabs[match.SourceMatchId] = page;
+            if (_liveContextTask == null || _liveContextTask.IsFaulted || _liveContextTask.IsCanceled)
+                _liveContextTask = playwright.CreateContextAsync();
+            contextTask = _liveContextTask;
         }
-        finally { _tabsGate.Release(); }
+
+        var context = await contextTask.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        var openingPage = context.NewPageAsync();
         try
         {
-            if (existing && Uri.TryCreate(page.Url, UriKind.Absolute, out var previousUrl) && IsMatchUrl(previousUrl, match.SourceMatchId[3..]))
-                await page.ReloadAsync(new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 8000 }).WaitAsync(ct);
-            else
-                await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 8000 }).WaitAsync(ct);
+            var page = await openingPage.WaitAsync(ct);
+            await page.GotoAsync(uri.AbsoluteUri, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 8000 }).WaitAsync(ct);
             await page.Locator("h1").WaitForAsync(new() { Timeout = 3000 }).WaitAsync(ct);
             if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var loaded) || !IsMatchUrl(loaded, match.SourceMatchId[3..]))
                 return null;
@@ -473,40 +473,36 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
                 logger.LogWarning("Match page did not expose details for {MatchId}.", match.SourceMatchId);
             return best;
         }
-        catch
+        finally
         {
-            await RetireTabAsync(match.SourceMatchId);
-            throw;
+            // Playwright may still create a page after WaitAsync has been cancelled.
+            // Close it before returning the slot to the worker.
+            try
+            {
+                var page = await openingPage;
+                await page.CloseAsync();
+            }
+            catch (PlaywrightException ex)
+            {
+                logger.LogDebug(ex, "Could not close the statistics tab for {MatchId}.", match.SourceMatchId);
+            }
         }
-    }
-
-    private async Task RetireTabAsync(string id)
-    {
-        await _tabsGate.WaitAsync();
-        try
-        {
-            if (_tabs.Remove(id, out var page))
-                try { await page.CloseAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) when (ex is PlaywrightException or TimeoutException) { }
-        }
-        finally { _tabsGate.Release(); }
-    }
-
-    public async Task RetainLiveTabsAsync(IReadOnlySet<string> ids)
-    {
-        await _tabsGate.WaitAsync();
-        try
-        {
-            foreach (var id in _tabs.Keys.Where(id => !ids.Contains(id)).ToList())
-                if (_tabs.Remove(id, out var page))
-                    try { await page.CloseAsync(); } catch (PlaywrightException) { }
-        }
-        finally { _tabsGate.Release(); }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_liveContext != null) await _liveContext.DisposeAsync();
-        _tabsGate.Dispose();
+        if (_liveContextTask is not { IsFaulted: false, IsCanceled: false } contextTask)
+            return;
+
+        try
+        {
+            var context = await contextTask;
+            await context.DisposeAsync();
+        }
+        catch (PlaywrightException ex)
+        {
+            logger.LogDebug(ex, "Could not dispose the live statistics browser context.");
+        }
     }
 
     private static bool IsMatchUrl(Uri uri, string id)

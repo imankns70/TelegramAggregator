@@ -22,6 +22,41 @@ internal static class LiveBoardUpdates
             || (match.LastStatusFetchedAt is { } confirmed && now - confirmed < TimeSpan.FromMinutes(2)
                 && match.StartUtc <= now && now - match.StartUtc < TimeSpan.FromHours(3)));
 
+    internal static MatchDto? ApplyScoreboardStatus(MatchDto prior, MatchDto observation, DateTimeOffset fetchedAt)
+    {
+        if (observation.Status == MatchStatus.Unknown || prior.LastStatusFetchedAt > fetchedAt
+            || (prior.Status == MatchStatus.Finished && observation.Status != MatchStatus.Finished)
+            || IsEarlierMatchState(observation, prior))
+            return null;
+
+        var home = observation.HomeScore ?? prior.HomeScore;
+        var away = observation.AwayScore ?? prior.AwayScore;
+        var homePenalties = observation.HomeScorePen ?? prior.HomeScorePen;
+        var awayPenalties = observation.AwayScorePen ?? prior.AwayScorePen;
+        if (prior.Status == observation.Status && !observation.Status.IsInProgress()
+            && home == prior.HomeScore && away == prior.AwayScore
+            && homePenalties == prior.HomeScorePen && awayPenalties == prior.AwayScorePen)
+            return null;
+
+        var update = prior.Copy();
+        update.Status = observation.Status;
+        update.Minute = observation.Minute;
+        update.HomeScore = home;
+        update.AwayScore = away;
+        update.HomeScorePen = homePenalties;
+        update.AwayScorePen = awayPenalties;
+        update.LastStatusFetchedAt = fetchedAt;
+        update.Events = observation.Events.Where(e => e.Type == "status").ToList();
+        update.HasDetailedEvents = false;
+        update.DetailRefreshFailed = false;
+        update.RecentEvents = [];
+        update.RecentEventsUntil = null;
+        ObserveLiveProgress(update, prior, fetchedAt);
+        PreserveMatchDetails(update, prior);
+        UpdateHighlights(update, prior, fetchedAt);
+        return update;
+    }
+
     public static bool IsEarlierMatchState(MatchDto current, MatchDto previous)
     {
         if (previous == null)
