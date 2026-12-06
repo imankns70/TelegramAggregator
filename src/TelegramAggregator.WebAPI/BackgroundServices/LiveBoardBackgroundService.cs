@@ -20,7 +20,9 @@ public class LiveBoardBackgroundService(
     IOptions<AppSettings> appSettings) : BackgroundService
 {
     private static readonly TimeSpan CalendarRefreshInterval = TimeSpan.FromMinutes(20);
+    private static readonly TimeSpan MissingTomorrowRetryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan TodayStatusInterval = TimeSpan.FromSeconds(LiveBoardSettings.TodayStatusRefreshSeconds);
+    private static readonly TimeSpan PromotionBudget = TimeSpan.FromSeconds(8);
     private readonly Dictionary<DateOnly, DaySnapshot> _days = new();
     private readonly HashSet<DateOnly> _loadedDates = new();
     private readonly Dictionary<DateOnly, DateTimeOffset> _nextRefresh = new();
@@ -34,6 +36,8 @@ public class LiveBoardBackgroundService(
     private readonly Dictionary<string, DateTimeOffset> _apiSuccess = new();
     private readonly Dictionary<string, DateTimeOffset> _eventApiSuccess = new();
     private Task? _publishTask;
+    private Task<DateTimeOffset>? _promotionTask;
+    private DateTimeOffset _nextPromotionAttempt;
     private Task<ArchiveSnapshot>? _archiveTask;
     private CancellationTokenSource? _archiveCancellation;
     private DateTimeOffset _archiveNextAllowed;
@@ -83,14 +87,20 @@ public class LiveBoardBackgroundService(
             var nextRefresh = _nextRefresh.Values.Select(t => (TimeSpan?)(t - now)).Min();
             if (nextRefresh is { } refreshDelay && refreshDelay < delay) delay = refreshDelay;
             var fetching = _calendarTasks.Count > 0 || _snapshotReads.Count > 0 || _detailTasks.Count > 0
-                || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0 || _archiveTask != null;
+                || _statisticsTasks.Count > 0 || _liveScoresTask != null || _verificationTasks.Count > 0 || _archiveTask != null
+                || _promotionTask != null;
             if (fetching && delay > TimeSpan.FromSeconds(1))
                 delay = TimeSpan.FromSeconds(1); // integrate completed results without waiting for slow requests
 
-            if (_liveScoresTask == null && NextTodayStatusRefresh(now) is { } nextStatus)
+            if (_liveScoresTask == null && _promotionTask == null && NextTodayStatusRefresh(now) is { } nextStatus)
             {
                 var scoreDelay = nextStatus - now;
                 if (scoreDelay < delay) delay = scoreDelay;
+            }
+            if (_pinnedMessageId != null && _nextPromotionAttempt > now)
+            {
+                var promotionDelay = _nextPromotionAttempt - now;
+                if (promotionDelay < delay) delay = promotionDelay;
             }
             var detailInterval = TimeSpan.FromSeconds(Math.Max(30, settings.LiveRefreshSeconds));
             var nextDetail = AllMatches(now).Where(m => ShouldPollMatch(m, now) && !_detailTasks.ContainsKey(m.SourceMatchId))
@@ -178,7 +188,10 @@ public class LiveBoardBackgroundService(
             if (fresh == null || fresh.Matches.Any(m => ToDate(m.StartUtc) != date))
             {
                 _failedDays.Add(date);
-                _nextRefresh[date] = now + (offset <= 0 ? TodayStatusInterval : CalendarRefreshInterval);
+                var retryInterval = TodayStatusInterval;
+                if (offset > 0)
+                    retryInterval = _days.ContainsKey(date) ? CalendarRefreshInterval : MissingTomorrowRetryInterval;
+                _nextRefresh[date] = now + retryInterval;
                 continue;
             }
 
@@ -234,9 +247,12 @@ public class LiveBoardBackgroundService(
         {
             _liveScoresTask = null;
             var scores = await scoreTask;
-            _scoreFeedNeedsFallback = scores == null || ToDate(scores.FetchedAt) != today;
-            if (scores != null && !_scoreFeedNeedsFallback && _days.TryGetValue(today, out var snapshot))
+            _scoreFeedNeedsFallback = true;
+            if (scores != null && ToDate(scores.FetchedAt) == today && _days.TryGetValue(today, out var snapshot)
+                && (scores.Matches.Count != 0 || snapshot.Matches.Count == 0))
             {
+                _scoreFeedNeedsFallback = false;
+                RecordSuccessfulFetch(scores.FetchedAt);
                 var byId = scores.Matches.Where(m => ToDate(m.StartUtc) == today).ToDictionary(m => m.SourceMatchId);
                 var changed = false;
                 var merged = snapshot.Matches.Select(prior =>
@@ -259,14 +275,28 @@ public class LiveBoardBackgroundService(
                 {
                     _days[today] = new DaySnapshot(snapshot.FetchedAt, merged);
                     _dirtyDates.Add(today);
-                    RecordSuccessfulFetch(scores.FetchedAt);
                 }
             }
         }
-        if (_liveScoresTask == null && NextTodayStatusRefresh(now) is { } nextStatus && now >= nextStatus)
+        if (_promotionTask is { IsCompleted: true } promotion)
         {
-            _liveScoresAttempted = now;
-            _liveScoresTask = FetchLiveScoresAsync(scraper, ct);
+            _promotionTask = null;
+            _nextPromotionAttempt = await promotion;
+        }
+        if (_liveScoresTask == null && _promotionTask == null)
+        {
+            var nextStatus = NextTodayStatusRefresh(now);
+            if (nextStatus is { } due && now >= due)
+            {
+                _liveScoresAttempted = now;
+                _liveScoresTask = FetchLiveScoresAsync(scraper, ct);
+            }
+            else if (_publishTask is { IsCompleted: true } && _pinnedMessageId is { } messageId
+                && now >= _nextPromotionAttempt && now >= _editAllowedAfter
+                && (nextStatus == null || nextStatus.Value - now >= PromotionBudget))
+            {
+                _promotionTask = PublishPromotionAsync(settings.ChannelId, messageId, ct);
+            }
         }
 
         // A bounded, independent read of the normal visible calendar reconciles stale
@@ -276,6 +306,7 @@ public class LiveBoardBackgroundService(
             _verificationTasks.Remove(date);
             var result = await task;
             if (result == null) continue;
+            RecordSuccessfulFetch(result.FetchedAt);
             if (!_days.TryGetValue(date, out var saved))
             {
                 if (!result.Matches.Any(m => m.Status.IsInProgress() && ToDate(m.StartUtc) == date)) continue;
@@ -289,7 +320,6 @@ public class LiveBoardBackgroundService(
                 if (!incoming.TryGetValue(prior.SourceMatchId, out var observation) || ToDate(observation.StartUtc) != date) return prior;
                 var update = LiveBoardUpdates.ApplyScoreboardStatus(prior, observation, result.FetchedAt);
                 if (update == null) return prior;
-                RecordSuccessfulFetch(result.FetchedAt);
                 count++;
                 return update;
             }).ToList();
@@ -297,7 +327,6 @@ public class LiveBoardBackgroundService(
             foreach (var fresh in DiscoverLiveMatches(result.Matches, knownIds, date, result.FetchedAt))
             {
                 merged.Add(fresh);
-                RecordSuccessfulFetch(result.FetchedAt);
                 count++;
             }
             if (count > 0)
@@ -776,6 +805,23 @@ public class LiveBoardBackgroundService(
     }
 
     private bool HasLiveWork(DateTimeOffset now) => AllMatches(now).Any(m => ShouldPollMatch(m, now));
+
+    private async Task<DateTimeOffset> PublishPromotionAsync(long channelId, int pinnedMessageId, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(PromotionBudget);
+            var publisher = scope.ServiceProvider.GetRequiredService<LiveBoardPromotionPublisher>();
+            return await publisher.PublishIfDueAsync(channelId, pinnedMessageId, budget.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not reserve the hourly board promotion for channel {ChannelId}.", channelId);
+            return DateTimeOffset.UtcNow.AddMinutes(1);
+        }
+    }
 
     private async Task PublishLatestAsync(LiveBoardSettings settings, string content, CancellationToken ct)
     {

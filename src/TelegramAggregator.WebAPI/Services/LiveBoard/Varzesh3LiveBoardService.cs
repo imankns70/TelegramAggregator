@@ -22,12 +22,13 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
     private readonly object _liveContextGate = new();
     private Task<IBrowserContext>? _liveContextTask;
     private readonly object _apiCooldownGate = new();
-    private readonly Dictionary<string, DateTimeOffset> _apiRetryAfter = new();
+    private readonly Dictionary<string, (DateTimeOffset Until, bool RateLimited)> _apiRetryAfter = new();
     private DateTimeOffset _visibleRetryAfter;
-    private bool ApiCoolingDown(string endpoint)
+    private bool ApiCoolingDown(string endpoint, bool rateLimitsOnly = false)
     {
         lock (_apiCooldownGate)
-            return DateTimeOffset.UtcNow < _apiRetryAfter.GetValueOrDefault(endpoint);
+            return _apiRetryAfter.TryGetValue(endpoint, out var pause) && DateTimeOffset.UtcNow < pause.Until
+                && (!rateLimitsOnly || pause.RateLimited);
     }
 
     private void PauseApi(string endpoint, TimeSpan delay, int status)
@@ -35,8 +36,8 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         lock (_apiCooldownGate)
         {
             var until = DateTimeOffset.UtcNow + delay;
-            if (until <= _apiRetryAfter.GetValueOrDefault(endpoint)) return;
-            _apiRetryAfter[endpoint] = until;
+            if (until <= _apiRetryAfter.GetValueOrDefault(endpoint).Until) return;
+            _apiRetryAfter[endpoint] = (until, status is 403 or 429);
             logger.LogWarning("Varzesh3 API HTTP {Status}; suspending {Endpoint} until {RetryAt:O}.", status, endpoint, until);
         }
     }
@@ -54,7 +55,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         var json = await GetJsonAsync(url, ct);
         if (json != null && TryParseApiCalendar(json, requested, out var direct) && direct.Count > 0)
             return direct;
-        if (ApiCoolingDown(url))
+        if (ApiCoolingDown(url, rateLimitsOnly: true))
             throw new InvalidOperationException("Varzesh3 API is temporarily unavailable; calendar refresh deferred.");
         logger.LogWarning("Varzesh3 JSON calendar {Date} did not return a validated day.", requested);
         return await GetDayViaPageAsync(label, endpoint, requested, ct);

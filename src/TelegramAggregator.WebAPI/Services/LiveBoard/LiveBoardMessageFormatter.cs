@@ -132,7 +132,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                         {
                             var status = offset == 0 ? match.Status switch
                             {
-                                MatchStatus.Finished => "اتمام",
+                                MatchStatus.Finished => FormatTimePart(match),
                                 _ when LiveBoardUpdates.ShouldDisplayLive(match, now) => "در جریان",
                                 _ => null
                             } : null;

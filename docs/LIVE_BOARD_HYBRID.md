@@ -4,10 +4,12 @@
 
 - Daily calendar: load the saved snapshots and fetch each date independently. Keep yesterday and today after their first successful fetch of the Tehran day. Recheck tomorrow every 20 minutes for incomplete data or fixture changes. Persist validated snapshots without blocking live polling.
 - Fast live lane: after today's calendar is available, check today's public JSON scoreboard every 20 seconds. Merge status, scores and minute into the saved fixtures while keeping the saved fixture schedule.
+- If tomorrow's first calendar read fails and it has no saved snapshot, retry after one minute. Temporary API failures can use the visible calendar while direct API requests are paused.
 - Match detail lane: request public match JSON for active/due matches (goals, cards, substitutions). Requests run independently with bounded concurrency, at least 30 seconds apart per match to reduce API load. An unavailable or incompatible API falls back to the visible match page.
 - Supplementary lane: use one shared Playwright browser context and up to four concurrent match tabs. Close each tab when its fetch succeeds, fails, or exhausts its 15-second read budget, then let the next eligible match use the slot.
 - The board worker merges completed tasks independently, prevents old match states from replacing newer states, preserves known details when a source fails, and updates the existing pinned rich Telegram message. No waiting for supplementary statistics before publishing scores.
-- Time displayed is the last successful source fetch in Tehran time, never an invented heartbeat. Telegram flood limits and transient errors remain respected.
+- Hourly promotion: after pinning the board, the bot reserves a persistent hourly slot per channel and sends a silent message linking to the pinned post. Score checks have priority and run separately from promotion sends.
+- Time displayed is the last successful source fetch in Tehran time, including successful checks with no changes. Telegram flood limits and transient errors remain respected.
 
 ## Source and limitations
 

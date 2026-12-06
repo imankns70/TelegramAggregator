@@ -1,4 +1,5 @@
 #nullable enable
+using System.Text.RegularExpressions;
 using TelegramAggregator.WebAPI.Models;
 
 namespace TelegramAggregator.WebAPI.Infrastructure;
@@ -8,6 +9,15 @@ namespace TelegramAggregator.WebAPI.Infrastructure;
 /// </summary>
 public static class NewsEligibility
 {
+    internal const string MatchHighlightTitlePattern =
+        @"(^|[\s\u200c:،«»(\[|–—-])(خلاصه[ٔ‌\s]*[یي]?[‌\s]+(باز[یي]|مسابقه|د[یي]دار)|ها[یي][‌\s]*لا[یي]ت)" +
+        @"($|[\s\u200c:،؛.!؟«»)\]|–—-])";
+
+    public static bool IsMatchHighlight(string? title)
+    {
+        return title is not null && Regex.IsMatch(title, MatchHighlightTitlePattern);
+    }
+
     public static bool IsVideoNews(NewsItem item)
     {
         if (string.Equals(item.Type?.Trim(), "Video", StringComparison.OrdinalIgnoreCase)

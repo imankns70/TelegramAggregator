@@ -17,6 +17,7 @@ namespace TelegramAggregator.WebAPI.Data
                 });
             services.AddSingleton<IVarzesh3LiveBoardService, Varzesh3LiveBoardService>();
             services.AddScoped<ILiveBoardMessageFormatter, LiveBoardMessageFormatter>();
+            services.AddScoped<LiveBoardPromotionPublisher>();
             return services;
         }
     }

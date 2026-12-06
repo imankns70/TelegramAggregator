@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using System.Linq;
+using System.Text.RegularExpressions;
 using TelegramAggregator.WebAPI.Data;
 using TelegramAggregator.WebAPI.Data.Repositories;
 using TelegramAggregator.WebAPI.Infrastructure;
@@ -12,6 +13,8 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
     public class NewsRepository : INewsRepository
     {
         private const string IncompleteBodyReason = "متن کامل خبر در دسترس نبود؛ تلاش مجدد";
+        private const string VideoReason = "خبر ویدئویی";
+        private const string MatchHighlightReason = "خلاصه بازی";
         private readonly TelegramAggregatorContext _context;
         private readonly ILogger<NewsRepository> _logger;
         public NewsRepository(TelegramAggregatorContext context, ILogger<NewsRepository> logger)
@@ -33,7 +36,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
 
         public async Task InQueueRangeAsync(List<NewsItem> newsItems, CancellationToken ct)
         {
-            newsItems = newsItems.Where(item => !NewsEligibility.IsVideoNews(item)).ToList();
+            newsItems = newsItems.Where(item => GetRejectionReason(item) is null).ToList();
             // Bulk-load all IDs in one query instead of N+1 queries
             var ids = newsItems.Select(n => n.Id).ToHashSet();
             var newsInDb = await GetAll()
@@ -48,7 +51,7 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 {
                     if (news.NewsStatusId == StatusEnumeration.Sent.Id
                         || news.Histories.Any(history => history.NewsStatusId == StatusEnumeration.Decay.Id
-                            && history.Reason == "خبر ویدئویی"))
+                            && (history.Reason == VideoReason || history.Reason == MatchHighlightReason)))
                         continue;
                     news.Score = newsItem.Score;
                     if (news.NewsStatusId != StatusEnumeration.InQueue.Id)
@@ -70,38 +73,52 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         }
         public async Task ProcessNewsAsync(List<NewsItem> newsItems, FootbalForiSettings footbalForiSettings, CancellationToken ct)
         {
+            await RejectQueuedMatchHighlightsAsync(ct);
+            if (newsItems.Count == 0)
+            {
+                return;
+            }
 
             newsItems = newsItems
                 .GroupBy(item => ClearUrl(item.Link))
-                .Select(group => group.FirstOrDefault(NewsEligibility.IsVideoNews) ?? group.First())
+                .Select(group => group.FirstOrDefault(item => GetRejectionReason(item) is not null) ?? group.First())
                 .ToList();
             await ReceiveRangeAsync(newsItems, ct);
             newsItems = newsItems.Where(item => item.Id.HasValue).ToList();
-            var videoIds = newsItems.Where(NewsEligibility.IsVideoNews)
-                .Select(item => item.Id.GetValueOrDefault()).ToHashSet();
-            if (videoIds.Count > 0)
+            var rejectedItems = newsItems
+                .Select(item => new { Id = item.Id.GetValueOrDefault(), Reason = GetRejectionReason(item) })
+                .Where(item => item.Reason is not null)
+                .ToDictionary(item => item.Id, item => item.Reason);
+            if (rejectedItems.Count > 0)
             {
-                var videos = await GetAll().Include(n => n.Histories)
-                    .Where(n => videoIds.Contains(n.Id)).ToListAsync(ct);
-                foreach (var video in videos)
+                var rejectedIds = rejectedItems.Keys.ToArray();
+                var rejectedNews = await GetAll()
+                    .Where(n => rejectedIds.Contains(n.Id))
+                    .ToListAsync(ct);
+                foreach (var news in rejectedNews)
                 {
-                    if (video.NewsStatusId == StatusEnumeration.Sent.Id
-                        || video.NewsStatusId == StatusEnumeration.Decay.Id)
+                    if (news.NewsStatusId == StatusEnumeration.Sent.Id
+                        || news.NewsStatusId == StatusEnumeration.Decay.Id)
                         continue;
 
-                    video.NewsStatusId = StatusEnumeration.Decay.Id;
-                    video.Histories.Add(new NewsHistory
+                    news.NewsStatusId = StatusEnumeration.Decay.Id;
+                    news.Histories.Add(new NewsHistory
                     {
                         NewsStatusId = StatusEnumeration.Decay.Id,
                         InsertDate = DateTimeOffset.UtcNow,
-                        Reason = "خبر ویدئویی"
+                        Reason = rejectedItems[news.Id]
                     });
                 }
 
                 await _context.SaveChangesAsync(ct);
             }
 
-            newsItems = newsItems.Where(item => !NewsEligibility.IsVideoNews(item)).ToList();
+            newsItems = newsItems.Where(item => !rejectedItems.ContainsKey(item.Id.GetValueOrDefault())).ToList();
+            if (newsItems.Count == 0)
+            {
+                return;
+            }
+
             List<NewsItem> inQueueList = new List<NewsItem>();
 
             var eightHoursAgo = DateTimeOffset.UtcNow.AddHours(-8);
@@ -140,6 +157,8 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         }
         public async Task<News> GetBestNews(CancellationToken ct)
         {
+            await RejectQueuedMatchHighlightsAsync(ct);
+
             var now = DateTimeOffset.UtcNow;
             var retryAfter = now.AddMinutes(-10);
             var best = await NewsQueueOrder.ByPriority(GetAll()
@@ -150,6 +169,52 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
                 _logger.LogInformation("Selected highest queued score | NewsId={NewsId} Score={Score}",
                     best.Id, best.Score);
             return best;
+        }
+
+        private static string GetRejectionReason(NewsItem item)
+        {
+            if (NewsEligibility.IsMatchHighlight(item.Title))
+            {
+                return MatchHighlightReason;
+            }
+
+            return NewsEligibility.IsVideoNews(item) ? VideoReason : null;
+        }
+
+        private async Task RejectQueuedMatchHighlightsAsync(CancellationToken ct)
+        {
+            var queuedNews = GetAll().Where(news => news.NewsStatusId == StatusEnumeration.InQueue.Id);
+            var highlightIds = await queuedNews
+                .Where(news => news.Title != null && Regex.IsMatch(news.Title, NewsEligibility.MatchHighlightTitlePattern))
+                .Select(news => news.Id)
+                .OrderBy(id => id)
+                .ToListAsync(ct);
+
+            if (highlightIds.Count == 0)
+            {
+                return;
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in highlightIds)
+            {
+                var updated = await queuedNews.Where(news => news.Id == id)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(news => news.NewsStatusId, StatusEnumeration.Decay.Id), ct);
+                if (updated > 0)
+                {
+                    _context.NewsHistories.Add(new NewsHistory
+                    {
+                        NewsId = id,
+                        NewsStatusId = StatusEnumeration.Decay.Id,
+                        InsertDate = now,
+                        Reason = MatchHighlightReason
+                    });
+                }
+            }
+
+            await _context.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
 
         public async Task PublishedAsync(News news, CancellationToken ct)

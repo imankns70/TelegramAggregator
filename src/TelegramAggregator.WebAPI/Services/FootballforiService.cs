@@ -102,6 +102,11 @@ namespace TelegramAggregator.WebAPI.Services
                     CancellationToken = ct
                 }, async (item, token) =>
                 {
+                    if (NewsEligibility.IsMatchHighlight(item.Title))
+                    {
+                        return;
+                    }
+
                     if (NewsEligibility.IsVideoNews(item)
                         || await _imageExtractor.HasVideoAsync(item.Link, token))
                     {
@@ -109,12 +114,9 @@ namespace TelegramAggregator.WebAPI.Services
                     }
                     token.ThrowIfCancellationRequested();
                 });
-
-                await _newsRepository.ProcessNewsAsync(allItems, _footbalForiSettings, ct);
-
             }
 
-
+            await _newsRepository.ProcessNewsAsync(allItems, _footbalForiSettings, ct);
         }
         public async Task<bool> PublishSingleNewsAsync(CancellationToken ct)
         {

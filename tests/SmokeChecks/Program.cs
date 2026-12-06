@@ -128,6 +128,11 @@ public class Program
         Check(NewsEligibility.IsVideoNews(new NewsItem { Title = "ویدئو خلاصه بازی" }), "Video headline is rejected");
         Check(!NewsEligibility.IsVideoNews(new NewsItem { Title = "گالری تصاویر مسابقه" }), "Photo gallery is not a video");
         Check(!NewsEligibility.IsVideoNews(football), "Regular news remains eligible");
+        Check(NewsEligibility.IsMatchHighlight("خلاصهٔ بازی استقلال و پرسپولیس"), "Match highlights are rejected");
+        Check(NewsEligibility.IsMatchHighlight("تماشا کنید | خلاصه‌ی دیدار دو تیم"), "Persian ezafe variants are recognized");
+        Check(NewsEligibility.IsMatchHighlight("های‌لایت مسابقهٔ دو تیم"), "Highlights with a zero-width joiner are recognized");
+        Check(!NewsEligibility.IsMatchHighlight("گزارش بازی استقلال و پرسپولیس"), "Match reports remain eligible");
+        Check(!NewsEligibility.IsMatchHighlight("خلاصه نشست خبری بعد از مسابقه"), "Other summaries remain eligible");
         var videoRss = rss.Replace("</item>", "<enclosure url=\"https://example.com/clip.mp4\" length=\"100\" type=\"video/mp4\" /></item>");
         Check(NewsEligibility.IsVideoNews(parser.Parse(videoRss, feedUrl).Single()), "RSS video enclosure is rejected");
 
@@ -378,6 +383,10 @@ public class Program
         CheckMatchDetailParsing();
         await CheckBoardDayRetrievalAsync();
         CheckVarzesh3Source();
+        var promotionText = LiveBoardPromotionPublisher.FormatMessage(-1001234567890, 42);
+        Check(promotionText.Contains("<b>بورد زندهٔ فوتبال</b>", StringComparison.Ordinal)
+            && promotionText.Contains("<a href=\"https://t.me/c/1234567890/42\">📌 مشاهدهٔ بورد زنده</a>", StringComparison.Ordinal),
+            "The hourly promotion links directly to the pinned message of its own channel");
 
 
         var liveBeforeEvent = new MatchDto
@@ -921,7 +930,9 @@ public class Program
         finished.Status = MatchStatus.Finished;
         var finishedBoard = LiveBoardMessageFormatter.FormatSourceBoard([finished], staleTime, staleTime, 15, new HashSet<int>());
         todaySection = finishedBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
-        Check(todaySection.Contains("<b>اتمام</b>") && todaySection.Contains(finished.HomeTeam) && !todaySection.Contains("<b>در جریان</b>"),
+        Check(todaySection.Contains("<b>پایان بازی</b>")
+            && todaySection.Contains(finished.HomeTeam)
+            && !todaySection.Contains("<b>در جریان</b>"),
             "The same row in today's fixtures shows the finished status after full time");
         Check(!LiveBoardUpdates.IsEarlierMatchState(finished, unchanged) &&
             LiveBoardUpdates.IsEarlierMatchState(unchanged, finished), "Confirmed full time wins over stale live responses");
