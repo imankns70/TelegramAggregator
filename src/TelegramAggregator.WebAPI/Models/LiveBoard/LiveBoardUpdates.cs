@@ -24,6 +24,16 @@ internal static class LiveBoardUpdates
 
     internal static MatchDto? ApplyScoreboardStatus(MatchDto prior, MatchDto observation, DateTimeOffset fetchedAt)
     {
+        // A live heartbeat may omit the minute. This is still a fresh status/score
+        // confirmation, not evidence that the game went backwards.
+        if (observation.Status.IsInProgress() && observation.Status == prior.Status
+            && observation.Minute == null && prior.Minute != null)
+        {
+            observation = observation.Copy();
+            observation.Minute = prior.Minute;
+            observation.Events = observation.Events.Where(e => e.Type != "status")
+                .Concat(prior.Events.Where(e => e.Type == "status")).ToList();
+        }
         if (observation.Status == MatchStatus.Unknown || prior.LastStatusFetchedAt > fetchedAt
             || (prior.Status == MatchStatus.Finished && observation.Status != MatchStatus.Finished)
             || IsEarlierMatchState(observation, prior))

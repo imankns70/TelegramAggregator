@@ -7,13 +7,18 @@ using TelegramAggregator.WebAPI.Data;
 
 namespace TelegramAggregator.WebAPI.Services.LiveBoard;
 
+internal interface ILiveBoardPromotionPublisher
+{
+    Task<DateTimeOffset> PublishIfDueAsync(long channelId, int pinnedMessageId, CancellationToken ct);
+}
+
 internal sealed class LiveBoardPromotionPublisher(
     TelegramAggregatorContext db,
     ILiveBoardRepository repository,
     ITelegramBotClient bot,
-    ILogger<LiveBoardPromotionPublisher> logger)
+    ILogger<LiveBoardPromotionPublisher> logger) : ILiveBoardPromotionPublisher
 {
-    internal async Task<DateTimeOffset> PublishIfDueAsync(long channelId, int pinnedMessageId, CancellationToken ct)
+    public async Task<DateTimeOffset> PublishIfDueAsync(long channelId, int pinnedMessageId, CancellationToken ct)
     {
         var (next, reserved) = await ReserveHourAsync(channelId, ct);
         if (!reserved)

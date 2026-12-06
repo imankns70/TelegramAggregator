@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using System.Linq;
-using System.Text.RegularExpressions;
 using TelegramAggregator.WebAPI.Data;
 using TelegramAggregator.WebAPI.Data.Repositories;
 using TelegramAggregator.WebAPI.Infrastructure;
@@ -184,11 +183,18 @@ namespace TelegramAggregator.WebAPI.Models.Repositories
         private async Task RejectQueuedMatchHighlightsAsync(CancellationToken ct)
         {
             var queuedNews = GetAll().Where(news => news.NewsStatusId == StatusEnumeration.InQueue.Id);
-            var highlightIds = await queuedNews
-                .Where(news => news.Title != null && Regex.IsMatch(news.Title, NewsEligibility.MatchHighlightTitlePattern))
-                .Select(news => news.Id)
-                .OrderBy(id => id)
-                .ToListAsync(ct);
+            // Run the same .NET rules as ingestion, not PostgreSQL's regex dialect.
+            var highlightIds = new List<long>();
+            long afterId = 0;
+            while (true)
+            {
+                var page = await queuedNews.AsNoTracking().Where(news => news.Id > afterId)
+                    .OrderBy(news => news.Id).Select(news => new { news.Id, news.Title })
+                    .Take(500).ToListAsync(ct);
+                if (page.Count == 0) break;
+                highlightIds.AddRange(page.Where(news => NewsEligibility.IsMatchHighlight(news.Title)).Select(news => news.Id));
+                afterId = page[^1].Id;
+            }
 
             if (highlightIds.Count == 0)
             {

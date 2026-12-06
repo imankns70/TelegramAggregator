@@ -380,6 +380,7 @@ public class Program
         LiveBoardUpdates.PreserveMatchDetails(correctedMatch, liveMatch);
         Check(correctedMatch.Events.All(e => e.Type != "goal"), "A corrected score does not restore old goals from the cache");
 
+        await WorkerIsolationChecks.RunAsync();
         CheckMatchDetailParsing();
         await CheckBoardDayRetrievalAsync();
         CheckVarzesh3Source();
@@ -787,6 +788,10 @@ public class Program
         var staleTomorrow = Observation("فردا", [rows[0], rows[1]], ["1405/09/13", "1405/09/14"]);
         Check(!Varzesh3LiveBoardService.TryReadSelectedDay(staleTomorrow, "فردا", tomorrowDate, out _, out _),
             "An active tomorrow label with stale today fixtures must not be accepted");
+        Check(!Varzesh3LiveBoardService.TryReadSelectedDay(Observation("فردا", [], [], empty: true),
+            "فردا", tomorrowDate, out _, out _), "An undated empty marker cannot confirm tomorrow's calendar");
+        Check(LiveBoardBackgroundService.NextCalendarRefresh(1, previousFetch, refreshNow, 0) <= refreshNow,
+            "An empty saved tomorrow calendar is retried promptly after restart");
         var loadedTomorrow = Observation("فردا", [rows[1]], ["1405/09/14"]);
         Check(Varzesh3LiveBoardService.TryReadSelectedDay(loadedTomorrow, "فردا", tomorrowDate, out var tomorrowRows, out _)
             && tomorrowRows.Count == 1 && tomorrowRows[0].SourceMatchId == "v3:477535",
@@ -919,6 +924,14 @@ public class Program
             "A status check can postpone an upcoming match while preserving its cached kickoff and team name");
         Check(LiveBoardUpdates.ApplyScoreboardStatus(upcoming, upcoming, staleTime) == null,
             "An unchanged upcoming status does not rewrite the saved board");
+        var heartbeat = freshlyConfirmed.Copy();
+        heartbeat.Minute = null;
+        heartbeat.Events = [];
+        var confirmedWithoutMinute = LiveBoardUpdates.ApplyScoreboardStatus(freshlyConfirmed, heartbeat, staleTime.AddSeconds(20));
+        Check(confirmedWithoutMinute != null && confirmedWithoutMinute.Minute == freshlyConfirmed.Minute
+            && confirmedWithoutMinute.LastStatusFetchedAt == staleTime.AddSeconds(20)
+            && LiveBoardUpdates.ShouldDisplayLive(confirmedWithoutMinute, staleTime.AddSeconds(20)),
+            "A fresh live heartbeat without a minute keeps the game visible and preserves its last known minute");
         var liveBoard = LiveBoardMessageFormatter.FormatSourceBoard([freshlyConfirmed], staleTime, staleTime, 15, new HashSet<int>());
         var todaySection = liveBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
         Check(liveBoard.Contains("بازی‌های زنده") && todaySection.Contains("<b>در جریان</b>")

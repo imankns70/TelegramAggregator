@@ -280,7 +280,7 @@ public sealed class Varzesh3LiveBoardService(IPlaywrightService playwright, IHtt
         // Other sports can be present without a football fixture. Do not treat
         // a transient blank list as a confirmed empty day.
         if (sameDay.Count == 0 && !(hasRequestedHeader && observation.SportsMatchCount > 0)
-            && !(observation.Empty && observation.SportsMatchCount == 0 && observation.Rows.Count == 0))
+            && !(hasRequestedHeader && observation.Empty && observation.SportsMatchCount == 0 && observation.Rows.Count == 0))
             return false;
         try
         {

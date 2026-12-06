@@ -8,8 +8,8 @@
 - Match detail lane: request public match JSON for active/due matches (goals, cards, substitutions). Requests run independently with bounded concurrency, at least 30 seconds apart per match to reduce API load. An unavailable or incompatible API falls back to the visible match page.
 - Supplementary lane: use one shared Playwright browser context and up to four concurrent match tabs. Close each tab when its fetch succeeds, fails, or exhausts its 15-second read budget, then let the next eligible match use the slot.
 - The board worker merges completed tasks independently, prevents old match states from replacing newer states, preserves known details when a source fails, and updates the existing pinned rich Telegram message. No waiting for supplementary statistics before publishing scores.
-- Hourly promotion: after pinning the board, the bot reserves a persistent hourly slot per channel and sends a silent message linking to the pinned post. Score checks have priority and run separately from promotion sends.
-- Time displayed is the last successful source fetch in Tehran time, including successful checks with no changes. Telegram flood limits and transient errors remain respected.
+- Hourly promotion: after pinning the board, the bot reserves a persistent hourly slot per channel and sends a silent message linking to the pinned post. A separate hosted worker owns promotion scheduling and its 20-second request budget; it never waits for score requests or board edits, and neither news worker waits for it. The persistent reservation survives restarts.
+- Time displayed uses the completion of the latest successful source request in Tehran time, including checks with no changes. Request start timestamps are retained separately to prevent late responses from overwriting newer observations. Telegram flood limits and transient errors remain respected.
 
 ## Source and limitations
 
@@ -26,3 +26,9 @@ Event JSON is polled no more often than every 30 seconds per active match; suppl
 ## Independent final-match archive
 
 Finished games from today and yesterday are collected by a dedicated single-job archival lane, not by the live detail or live statistics tasks. It gets final event JSON and the public match page using a separate browser context, verifies ID, date and final score, merges available event/player/statistics data into the existing persisted daily snapshot, and records completion separately for each source. A successful source is not fetched again after restart; incomplete/failed sources retry after ten minutes, with a minimum 60-second interval between archival jobs. The archival lane never advances the live freshness clock or modifies the score-only finished-match board layout.
+
+News queue cleanup evaluates highlight titles with the same .NET matcher as ingestion, in pages of 500 titles. It does not execute the .NET regex in PostgreSQL. News publication still requires `Worker__PublishingEnabled=true`, independently of `LiveBoardSettings__Enabled`.
+
+Tomorrow calendar recovery: empty future-day results are provisional and never replace a saved schedule. Empty or failed tomorrow requests retry after one minute, including empty snapshots loaded after restart; valid nonempty schedules retain the twenty-minute refresh interval. Undated DOM empty markers cannot confirm a selected calendar day. Smoke checks reproduce empty-response data loss and verify retention, timeout recovery, restart scheduling, and rendered fixtures.
+
+Live discovery runs every twenty seconds independently of full calendar loading, including startup and Tehran midnight. A successful live response can create today's initial match snapshot while the full calendar is still pending. Missing minutes in otherwise matching live heartbeats preserve the known minute and refresh the status confirmation instead of hiding the match as stale. Failed source requests do not advance the receipt clock.

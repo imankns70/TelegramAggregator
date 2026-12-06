@@ -98,6 +98,7 @@ if (builder.Configuration.GetValue<bool>("Worker:FetchEnabled")
 if (builder.Configuration.GetValue<bool>("LiveBoardSettings:Enabled"))
 {
     builder.Services.AddHostedService<LiveBoardBackgroundService>();
+    builder.Services.AddHostedService<LiveBoardPromotionBackgroundService>();
 }
 
 var app = builder.Build();

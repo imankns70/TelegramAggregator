@@ -1,4 +1,4 @@
-﻿using TelegramAggregator.WebAPI.Data.Repositories;
+using TelegramAggregator.WebAPI.Data.Repositories;
 using TelegramAggregator.WebAPI.Models.Repositories;
 using TelegramAggregator.WebAPI.Services.LiveBoard;
 
@@ -17,7 +17,7 @@ namespace TelegramAggregator.WebAPI.Data
                 });
             services.AddSingleton<IVarzesh3LiveBoardService, Varzesh3LiveBoardService>();
             services.AddScoped<ILiveBoardMessageFormatter, LiveBoardMessageFormatter>();
-            services.AddScoped<LiveBoardPromotionPublisher>();
+            services.AddScoped<ILiveBoardPromotionPublisher, LiveBoardPromotionPublisher>();
             return services;
         }
     }
