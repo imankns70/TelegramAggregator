@@ -18,9 +18,11 @@ internal sealed class LiveBoardPromotionPublisher(
     ITelegramBotClient bot,
     ILogger<LiveBoardPromotionPublisher> logger) : ILiveBoardPromotionPublisher
 {
+    private static readonly TimeSpan PromotionInterval = TimeSpan.FromDays(1);
+
     public async Task<DateTimeOffset> PublishIfDueAsync(long channelId, int pinnedMessageId, CancellationToken ct)
     {
-        var (next, reserved) = await ReserveHourAsync(channelId, ct);
+        var (next, reserved) = await ReservePromotionAsync(channelId, ct);
         if (!reserved)
             return next;
 
@@ -41,18 +43,31 @@ internal sealed class LiveBoardPromotionPublisher(
         return next;
     }
 
-    private async Task<(DateTimeOffset Next, bool Reserved)> ReserveHourAsync(long channelId, CancellationToken ct)
+    private async Task<(DateTimeOffset Next, bool Reserved)> ReservePromotionAsync(long channelId, CancellationToken ct)
     {
-        var key = FormattableString.Invariant($"promotion:nextAt:{channelId}");
+        var key = FormattableString.Invariant($"promotion:dailyNextAt:{channelId}");
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({channelId})", ct);
         var saved = await repository.GetStateAsync(key, ct);
-        var now = DateTimeOffset.UtcNow;
-        if (DateTimeOffset.TryParseExact(saved, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var savedNext)
-            && savedNext > now)
-            return (savedNext, false);
+        var intervalAdjustment = TimeSpan.Zero;
+        if (saved is null)
+        {
+            var hourlyKey = FormattableString.Invariant($"promotion:nextAt:{channelId}");
+            saved = await repository.GetStateAsync(hourlyKey, ct);
+            intervalAdjustment = PromotionInterval - TimeSpan.FromHours(1);
+        }
 
-        var next = now.AddHours(1);
+        var now = DateTimeOffset.UtcNow;
+        if (DateTimeOffset.TryParseExact(saved, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var savedNext))
+        {
+            var dueAt = savedNext.Add(intervalAdjustment);
+            if (dueAt > now)
+            {
+                return (dueAt, false);
+            }
+        }
+
+        var next = now.Add(PromotionInterval);
         await repository.SetStateAsync(key, next.ToString("O", CultureInfo.InvariantCulture), ct);
         await transaction.CommitAsync(ct);
         return (next, true);

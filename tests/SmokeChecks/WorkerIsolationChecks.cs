@@ -56,9 +56,9 @@ internal static class WorkerIsolationChecks
         promotion.Release.TrySetResult();
         await promotion.Finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(50);
-        if (promotion.Calls != 1) throw new Exception("Promotion ignored its next hourly deadline.");
+        if (promotion.Calls != 1) throw new Exception("Promotion ignored its next daily deadline.");
         await worker.StopAsync(CancellationToken.None);
-        Console.WriteLine("PASS: blocked promotion does not block scores; hourly deadline and stale-response ordering");
+        Console.WriteLine("PASS: blocked promotion does not block scores; daily deadline and stale-response ordering");
     }
 
     private static async Task CheckLiveWithoutCalendarAsync()
@@ -173,7 +173,7 @@ internal static class WorkerIsolationChecks
             await Release.Task.WaitAsync(ct);
             Completed = true;
             Finished.TrySetResult();
-            return DateTimeOffset.UtcNow.AddHours(1);
+            return DateTimeOffset.UtcNow.AddDays(1);
         }
     }
     private sealed class Repository(DateTimeOffset now) : ILiveBoardRepository

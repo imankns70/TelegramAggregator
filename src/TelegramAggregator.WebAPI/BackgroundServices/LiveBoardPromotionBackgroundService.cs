@@ -35,7 +35,7 @@ public sealed class LiveBoardPromotionBackgroundService(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Hourly board promotion failed; retrying independently in one minute.");
+                logger.LogWarning(ex, "Daily board promotion failed; retrying independently in one minute.");
             }
             var delay = next - DateTimeOffset.UtcNow;
             await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(1), stoppingToken);

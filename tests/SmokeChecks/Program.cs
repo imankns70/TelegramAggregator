@@ -387,7 +387,7 @@ public class Program
         var promotionText = LiveBoardPromotionPublisher.FormatMessage(-1001234567890, 42);
         Check(promotionText.Contains("<b>بورد زندهٔ فوتبال</b>", StringComparison.Ordinal)
             && promotionText.Contains("<a href=\"https://t.me/c/1234567890/42\">📌 مشاهدهٔ بورد زنده</a>", StringComparison.Ordinal),
-            "The hourly promotion links directly to the pinned message of its own channel");
+            "The daily promotion links directly to the pinned message of its own channel");
 
 
         var liveBeforeEvent = new MatchDto

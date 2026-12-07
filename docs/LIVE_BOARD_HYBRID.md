@@ -8,7 +8,9 @@
 - Match detail lane: request public match JSON for active/due matches (goals, cards, substitutions). Requests run independently with bounded concurrency, at least 30 seconds apart per match to reduce API load. An unavailable or incompatible API falls back to the visible match page.
 - Supplementary lane: use one shared Playwright browser context and up to four concurrent match tabs. Close each tab when its fetch succeeds, fails, or exhausts its 15-second read budget, then let the next eligible match use the slot.
 - The board worker merges completed tasks independently, prevents old match states from replacing newer states, preserves known details when a source fails, and updates the existing pinned rich Telegram message. No waiting for supplementary statistics before publishing scores.
-- Hourly promotion: after pinning the board, the bot reserves a persistent hourly slot per channel and sends a silent message linking to the pinned post. A separate hosted worker owns promotion scheduling and its 20-second request budget; it never waits for score requests or board edits, and neither news worker waits for it. The persistent reservation survives restarts.
+- Daily promotion sends a silent message linking to the pinned board. The bot reserves the next send for 24 hours later per channel,
+  and the reservation survives restarts. On upgrade, the first daily deadline is 24 hours after the last hourly reservation.
+  A separate hosted worker handles promotion scheduling and its 20-second request budget independently of score updates and news publishing.
 - Time displayed uses the completion of the latest successful source request in Tehran time, including checks with no changes. Request start timestamps are retained separately to prevent late responses from overwriting newer observations. Telegram flood limits and transient errors remain respected.
 
 ## Source and limitations
