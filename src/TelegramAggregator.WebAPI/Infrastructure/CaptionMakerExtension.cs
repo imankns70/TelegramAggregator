@@ -104,7 +104,7 @@ public static class CaptionMakerExtension
             var fixedText = string.Join(SectionBreak, headline, summary, preview, DetailsLabel);
             var bodyBudget = MaxRichTextBytes - Encoding.UTF8.GetByteCount(fixedText) - SectionBreak.Length;
             var details = FitBody(body, bodyBudget);
-            sections.Add($"<details><summary>{DetailsLabel}</summary>{ToParagraph(details)}</details>");
+            sections.Add($"<details><summary>{DetailsLabel}</summary><blockquote>{ToParagraph(details)}</blockquote></details>");
         }
 
         return string.Join('\n', sections);

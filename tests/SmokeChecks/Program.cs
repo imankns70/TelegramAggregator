@@ -241,7 +241,7 @@ public class Program
             && tarafdariRich.Contains("تیم پیروز شد") && !tarafdariRich.Contains("tarafdari.com"),
             "Tarafdari rich posts follow the shared format without source links");
         Check(tarafdariPlain.StartsWith("⚡ نتیجه مسابقه") && tarafdariPlain.Contains("تیم پیروز شد")
-            && !tarafdariPlain.Contains("tarafdari.com") && !tarafdariPlain.Contains("<p>"),
+            && !tarafdariPlain.Contains("tarafdari.com") && !tarafdariPlain.Contains("<p>") && !tarafdariPlain.Contains("<blockquote>"),
             "Plain fallback uses the same cleaned text without source links");
         var caption = CaptionMakerExtension.GetRichHtml(article);
         var decodedCaption = WebUtility.HtmlDecode(caption);
@@ -252,7 +252,7 @@ public class Program
             && details.Contains("<br><br>نتایج اعلام شد.")
             && details.Contains("<br><br>ورزشگاه آماده است.")
             && details.Contains("<br><br>تیم استان فارس در مهر ماه میزبان است.")
-            && details.EndsWith("بلیت‌ها عرضه شد.</p></details>", StringComparison.Ordinal)
+            && details.EndsWith("بلیت‌ها عرضه شد.</p></blockquote></details>", StringComparison.Ordinal)
             && !details.Contains("خبر فوری") && !details.Contains("به گزارش") && !details.Contains("ورزش سه")
             && !details.Contains("تسنیم") && !details.Contains("رسانه محلی")
             && !details.Contains("طرفداری") && !details.Contains("رسانه ورزشی محله"),
@@ -262,7 +262,7 @@ public class Program
             Title = "نتیجهٔ بازی",
             FullDescription = "به گزارش ایرنا، سپاهان پیروز شد."
         });
-        Check(WebUtility.HtmlDecode(shortBody).Contains("<details><summary>🔹 متن کامل خبر</summary><p>سپاهان پیروز شد.</p></details>"),
+        Check(WebUtility.HtmlDecode(shortBody).Contains("<details><summary>🔹 متن کامل خبر</summary><blockquote><p>سپاهان پیروز شد.</p></blockquote></details>"),
             "Even a short full article is shown in the expandable full-text section");
         var excerptOnly = new News
         {
@@ -288,9 +288,10 @@ public class Program
                 $"Headline uses {emoji} for score {score}");
         }
 
-        Check(decodedCaption.Contains("<details><summary>🔹 متن کامل خبر</summary><p>")
+        Check(details.StartsWith("<details><summary>🔹 متن کامل خبر</summary><blockquote><p>", StringComparison.Ordinal)
+            && !decodedCaption[..(decodedCaption.Length - details.Length)].Contains("<blockquote>")
             && !caption.Contains("href=", StringComparison.OrdinalIgnoreCase),
-            "Details use a plain label and blue icon in the expandable block");
+            "The native quote background applies only to the expanded news body");
 
         var root = Path.GetFullPath(GetRepositoryRoot());
         var files = Directory.GetFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
@@ -901,7 +902,7 @@ public class Program
         LiveBoardUpdates.ObserveLiveProgress(unchanged, stalled, staleTime);
         Check(LiveBoardUpdates.IsLiveStatusStale(unchanged, staleTime), "Repeated stale minute is not a new live observation");
         var staleBoard = LiveBoardMessageFormatter.FormatSourceBoard([unchanged], staleTime, staleTime, 15, new HashSet<int>());
-        Check(!staleBoard.Contains("بازی‌های زنده") && staleBoard.Contains("وضعیت نهایی تأیید نشده"),
+        Check(!staleBoard.Split("<hr/>", 2)[0].Contains(unchanged.HomeTeam) && staleBoard.Contains("وضعیت نهایی تأیید نشده"),
             "A stalled match is removed from live presentation without inventing full time");
         var freshlyConfirmed = unchanged.Copy();
         freshlyConfirmed.StartUtc = staleTime.AddHours(-1);
@@ -936,6 +937,13 @@ public class Program
         var todaySection = liveBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
         Check(liveBoard.Contains("بازی‌های زنده") && todaySection.Contains("<b>در جریان</b>")
             && todaySection.Contains(freshlyConfirmed.HomeTeam), "A live game stays in today's fixtures with its running status");
+        var liveSection = liveBoard.Split("<hr/>", 2)[0];
+        const string centeredMatch = """<blockquote><table compact><tr><td align="center">""";
+        Check(liveSection.Contains(centeredMatch)
+            && !liveSection.Contains("<aside>")
+            && liveSection.Contains(freshlyConfirmed.HomeTeam)
+            && liveSection.Contains(freshlyConfirmed.AwayTeam)
+            && !liveSection.Contains("<tg-emoji"), "Live matches center text inside a full-width native quote without team logos");
         Check(!LiveBoardBackgroundService.CanStartArchive([freshlyConfirmed], staleTime)
             && LiveBoardBackgroundService.CanStartArchive([archiveMatch], staleTime),
             "Archive jobs yield to live work");
@@ -943,10 +951,11 @@ public class Program
         finished.Status = MatchStatus.Finished;
         var finishedBoard = LiveBoardMessageFormatter.FormatSourceBoard([finished], staleTime, staleTime, 15, new HashSet<int>());
         todaySection = finishedBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
-        Check(todaySection.Contains("<b>پایان بازی</b>")
-            && todaySection.Contains(finished.HomeTeam)
-            && !todaySection.Contains("<b>در جریان</b>"),
-            "The same row in today's fixtures shows the finished status after full time");
+        Check(todaySection.Contains($"""{finished.HomeTeam} <b>""")
+            && todaySection.Contains(finished.AwayTeam)
+            && !todaySection.Contains("پایان بازی")
+            && !todaySection.Contains("در جریان"),
+            "The same row in today's fixtures shows only the teams and result after full time");
         Check(!LiveBoardUpdates.IsEarlierMatchState(finished, unchanged) &&
             LiveBoardUpdates.IsEarlierMatchState(unchanged, finished), "Confirmed full time wins over stale live responses");
         var now = DateTimeOffset.Parse("2026-12-04T10:00:00Z");
@@ -973,13 +982,41 @@ public class Program
         var board = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now, 10, new HashSet<int> { -1, 0, 1 });
         var preciseTime = LiveBoardMessageFormatter.FormatSourceBoard(allFixtures, now, now.AddSeconds(7), 10, new HashSet<int>());
         Check(preciseTime.Contains("آخرین به‌روزرسانی ۱۳:۳۰:۰۷"), "The board shows the actual data-fetch seconds in Tehran time");
-        Check(!board.Contains("ورزش سه") && !board.Contains("━━━━━━━━━━━━") && board.Contains("<blockquote>")
-            && board.Contains("اف سی توکیو"), "Single rich board preserves source names and Telegram quotes");
+        Check(!board.Contains("ورزش سه") && !board.Contains("━━━━━━━━━━━━")
+            && board.Contains("اف سی توکیو"), "Single rich board preserves source names");
         Check(board.Contains("<details><summary>📅 بازی‌های امروز") && board.Contains("<details><summary>📅 بازی‌های دیروز")
             && board.Contains("<details><summary>📅 بازی‌های فردا"), "Today, yesterday and tomorrow are collapsible sections of one message");
+        Check(board.Split("<hr/>").Length == 4 && !board.Contains("<aside>")
+            && !board.Contains("<table bordered") && !board.Contains("<table striped")
+            && board.Split("<hr/>").All(section => section.Contains("""<td align="center">""")),
+            "All four sections use native dividers and centered rows without table borders or stripes");
+        var anotherLive = freshlyConfirmed.Copy();
+        anotherLive.SourceMatchId = "v3:second-live";
+        anotherLive.HomeTeam = "میزبان زندهٔ دوم";
+        var groupedBoard = LiveBoardMessageFormatter.FormatSourceBoard(
+            [freshlyConfirmed, anotherLive], staleTime, staleTime, 15, new HashSet<int>());
+        var sections = groupedBoard.Split("<hr/>");
+        Check(sections.Length == 4 && sections[0].Split(centeredMatch).Length == 3
+            && sections[1].Split(centeredMatch).Length == 3
+            && sections[0].Contains(freshlyConfirmed.HomeTeam) && sections[0].Contains(anotherLive.HomeTeam)
+            && sections.All(section => !section.Contains("<blockquote><details>") && !section.Contains("<aside>"))
+            && sections.Skip(1).All(section => section.Contains("<details><summary>"))
+            && finishedBoard.Contains("<p>🟢 <b>بازی‌های زنده</b></p>"),
+            "Each match has one centered block while league headings and daily sections stay unboxed");
         Check(allFixtures.All(m => board.Contains(m.HomeTeam) && board.Contains(m.AwayTeam))
             && LiveBoardMessageFormatter.CountRichTextCharacters(board) <= 32768
             && !board.Contains("بازی دیگر در این پیام جا نشد"), "All 181 fixtures fit in the single rich board");
+        var packedFixtures = Enumerable.Range(1, 510).Select(i =>
+        {
+            var fixture = tomorrow[0].Copy();
+            fixture.SourceMatchId = $"v3:packed-{i}";
+            fixture.HomeTeam = $"میزبان {PersianDigits(i)} الف";
+            return fixture;
+        }).ToList();
+        var packedBoard = LiveBoardMessageFormatter.FormatSourceBoard(packedFixtures, now, now, 10, new HashSet<int>());
+        Check(packedBoard.Split("""<td align="center">""").Length == 2 && !packedBoard.Contains("<blockquote>")
+            && packedFixtures.All(m => packedBoard.Contains(m.HomeTeam)),
+            "An oversized board keeps all fixtures centered in a compact list");
         Check(!board.Contains("اطلاعات این روز ممکن است") && !board.Contains("اطلاعات قابل تأیید")
             && !board.Contains("بازی‌ای برای این روز ثبت نشده است"), "Incomplete fetches do not show unwanted warnings or false empty results");
     }

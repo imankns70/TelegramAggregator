@@ -61,8 +61,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         })
         {
             var html = Render(events, stats, highlights, keyEventsOnly, compactGroups);
-            if (CountRichTextCharacters(html) <= RichMessageTextLimit
-                && CountRichBlocks(html) <= RichMessageBlockLimit)
+            if (CountRichTextCharacters(html) <= RichMessageTextLimit && CountRichBlocks(html) <= RichMessageBlockLimit)
                 return html;
         }
 
@@ -81,24 +80,43 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 html.Append($"<br>🕒 آخرین به‌روزرسانی {ToPersianNumerals(LiveBoardMatchDay.ToTehran(time).ToString("HH:mm:ss"))}");
             html.AppendLine("</p>");
 
+            html.AppendLine("<p>🟢 <b>بازی‌های زنده</b></p>");
             if (live.Count > 0)
             {
-                html.AppendLine("<p>🟢 <b>بازی‌های زنده</b></p>");
                 foreach (var group in live.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))
                 {
-                    html.AppendLine($"<p>{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b></p>");
-                    foreach (var match in group)
-                        html.AppendLine(FormatLiveMatch(match, events, stats, highlights, keyEventsOnly)
-                            .ReplaceLineEndings("\n").Replace("\n", "<br>"));
+                    AppendCompetition(group.Key.SourceCompetitionId, group.Key.CompetitionName, group.Select(match =>
+                        FormatLiveMatch(match, events, stats, highlights, keyEventsOnly)
+                            .ReplaceLineEndings("\n").Replace("\n", "<br>")));
                 }
             }
-
-            AppendDay(0, "امروز", collapse: true);
-            AppendDay(-1, "دیروز", collapse: true);
-            AppendDay(1, "فردا", collapse: true);
+            else
+                html.AppendLine(incompleteDays.Contains(0) || incompleteDays.Contains(-1)
+                    ? "<p>—</p>" : "<p>فعلاً بازی زنده‌ای برای نمایش نیست.</p>");
+            html.AppendLine("<hr/>");
+            AppendDay(0, "امروز");
+            html.AppendLine("<hr/>");
+            AppendDay(-1, "دیروز");
+            html.AppendLine("<hr/>");
+            AppendDay(1, "فردا");
             return html.ToString().TrimEnd();
 
-            void AppendDay(int offset, string label, bool collapse)
+            void AppendCompetition(string id, string name, IEnumerable<string> matchRows)
+            {
+                const string centeredStart = """<table compact><tr><td align="center">""";
+                const string centeredEnd = "</td></tr></table>";
+                html.AppendLine($"<p>{CompetitionIcon(id)} <b>{HtmlEncode(name)}</b></p>");
+                if (compactGroups)
+                {
+                    html.Append(centeredStart).AppendJoin("<br>", matchRows).AppendLine(centeredEnd);
+                    return;
+                }
+
+                foreach (var row in matchRows)
+                    html.Append("<blockquote>").Append(centeredStart).Append(row).Append(centeredEnd).AppendLine("</blockquote>");
+            }
+
+            void AppendDay(int offset, string label)
             {
                 var day = date.AddDays(offset);
                 var dayMatches = matches.Where(m => LiveBoardMatchDay.ToTehran(m.StartUtc).Date == day
@@ -106,10 +124,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                     .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.CompetitionName)
                     .ThenBy(m => m.StartUtc).ThenBy(m => m.SourceMatchId).ToList();
                 var heading = $"📅 بازی‌های {label} · {DayDate(day)}";
-                if (collapse)
-                    html.AppendLine($"<details><summary>{heading}</summary>");
-                else
-                    html.AppendLine($"<p><b>{heading}</b></p>");
+                html.AppendLine($"<details><summary>{heading}</summary>");
 
                 if (dayMatches.Count == 0)
                 {
@@ -123,28 +138,17 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 }
                 else
                 {
-                    if (compactGroups) html.Append("<p>");
                     foreach (var group in dayMatches.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))
                     {
-                        if (!compactGroups) html.Append("<p>");
-                        html.Append($"{CompetitionIcon(group.Key.SourceCompetitionId)} <b>{HtmlEncode(group.Key.CompetitionName)}</b>");
-                        foreach (var match in group)
+                        AppendCompetition(group.Key.SourceCompetitionId, group.Key.CompetitionName, group.Select(match =>
                         {
-                            var status = offset == 0 ? match.Status switch
-                            {
-                                MatchStatus.Finished => FormatTimePart(match),
-                                _ when LiveBoardUpdates.ShouldDisplayLive(match, now) => "در جریان",
-                                _ => null
-                            } : null;
-                            html.Append("<br>").Append(FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now), status));
-                        }
-                        if (!compactGroups) html.AppendLine("</p>");
-                        else html.Append("<br><br>");
+                            var status = offset == 0 && LiveBoardUpdates.ShouldDisplayLive(match, now) ? "در جریان" : null;
+                            return FormatMatchLine(match, LiveBoardUpdates.IsLiveStatusStale(match, now), status, resultOnly: true);
+                        }));
                     }
-                    if (compactGroups) html.AppendLine("</p>");
                 }
 
-                if (collapse) html.AppendLine("</details>");
+                html.AppendLine("</details>");
             }
         }
     }
@@ -157,7 +161,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", "\n")).Length;
 
     private static int CountRichBlocks(string html) =>
-        System.Text.RegularExpressions.Regex.Matches(html, @"<(?:p|blockquote|details|summary)(?:\s|>)").Count;
+        System.Text.RegularExpressions.Regex.Matches(html, @"<(?:p|blockquote|table|tr|details|summary|hr)(?:\s|/?>)").Count;
 
     internal static string FormatYesterday(DateTimeOffset day, List<MatchDto> matches, bool refreshIncomplete = false)
     {
@@ -245,7 +249,8 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                         {
                             text.AppendLine();
                         }
-                        text.AppendLine(FormatLiveMatch(row.Match, withEvents, withStatistics, withHighlights, keyEventsOnly));
+                        text.Append("<blockquote>").Append(FormatLiveMatch(row.Match, withEvents, withStatistics, withHighlights, keyEventsOnly))
+                            .AppendLine("</blockquote>");
                     }
                     else
                     {
@@ -271,7 +276,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
         var highlighted = withHighlights && match.RecentEvents.Count > 0;
         var marker = highlighted ? "✨ " : "";
-        var text = new StringBuilder($"<blockquote>{RightToLeft}{marker}<b>{home} {FormatScore(match)} {away}</b>");
+        var text = new StringBuilder($"{RightToLeft}{marker}<b>{home} {FormatScore(match)} {away}</b>");
         text.AppendLine();
         text.AppendLine($"{RightToLeft}⏱️ {FormatTimePart(match)}");
 
@@ -282,7 +287,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         if (withStatistics && match.Statistics is { } statistics)
             AppendStatistics(text, statistics, home, away);
 
-        return text.ToString().TrimEnd() + "</blockquote>";
+        return text.ToString().TrimEnd();
     }
 
     internal static string FormatHeading(DateTimeOffset boardTime, int liveRefreshSeconds, bool isLive = false)
@@ -297,10 +302,13 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
         ToPersianNumerals(LiveBoardMatchDay.ToTehran(LiveBoardMatchDay.GetUtcBounds(time).Start)
             .ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("fa-IR")));
 
-    private static string FormatMatchLine(MatchDto match, bool stale = false, string? status = null)
+    private static string FormatMatchLine(MatchDto match, bool stale = false, string? status = null, bool resultOnly = false)
     {
         var home = HtmlEncode(string.IsNullOrWhiteSpace(match.HomeTeam) ? "میزبان" : match.HomeTeam);
         var away = HtmlEncode(string.IsNullOrWhiteSpace(match.AwayTeam) ? "مهمان" : match.AwayTeam);
+        if (resultOnly && match.Status == MatchStatus.Finished)
+            return $"{RightToLeft}{home} <b>{FormatScore(match)}</b> {away}";
+
         var time = status ?? (stale ? "وضعیت نهایی تأیید نشده" : FormatTimePart(match));
         if (match.Status is MatchStatus.Upcoming or MatchStatus.Postponed or MatchStatus.Cancelled or MatchStatus.Unknown)
             return $"{RightToLeft}<b>{time}</b> · {home} – {away}";

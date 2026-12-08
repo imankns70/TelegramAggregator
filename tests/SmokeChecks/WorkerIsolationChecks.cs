@@ -14,6 +14,7 @@ internal static class WorkerIsolationChecks
     public static async Task RunAsync()
     {
         await CheckLiveWithoutCalendarAsync();
+        await CheckPartialScoreboardAsync();
         await CheckTomorrowRecoveryAsync();
         var now = DateTimeOffset.UtcNow;
         var repo = new Repository(now);
@@ -112,6 +113,55 @@ internal static class WorkerIsolationChecks
         Console.WriteLine("PASS: live discovery and receipt clock work while today's calendar is blocked");
     }
 
+    private static async Task CheckPartialScoreboardAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(now).Date);
+        var scheduled = new MatchDto { SourceMatchId = "v3:late-kickoff", SourceCompetitionId = "v3:6",
+            CompetitionName = "Test league", HomeTeam = "Recovered home", AwayTeam = "Recovered away",
+            StartUtc = LiveBoardMatchDay.GetCalendarUtcBounds(now).Start,
+            Status = MatchStatus.Upcoming };
+        // Use the requested Tehran date even if the suite is run just after midnight.
+        var checkAt = now < scheduled.StartUtc.AddMinutes(2) ? scheduled.StartUtc.AddMinutes(2) : now;
+        scheduled.StartUtc = checkAt.AddMinutes(-2);
+        var visibleLive = scheduled.Copy();
+        visibleLive.Status = MatchStatus.Live;
+        visibleLive.Minute = 2;
+        var apiLive = visibleLive.Copy();
+        apiLive.SourceMatchId = "v3:healthy-live";
+        apiLive.HomeTeam = "API home";
+        using var cancellation = new CancellationTokenSource();
+        var blockedCalendar = new TaskCompletionSource<List<MatchDto>>();
+        var scores = new Scores
+        {
+            Calendar = _ => blockedCalendar.Task.WaitAsync(cancellation.Token),
+            Visible = _ => Task.FromResult(new List<MatchDto> { visibleLive })
+        };
+        scores.Release.SetResult([apiLive, scheduled]);
+        var services = new ServiceCollection().AddSingleton<ILiveBoardRepository>(new Repository(now) { NoSnapshots = true })
+            .AddSingleton<IVarzesh3LiveBoardService>(scores);
+        using var provider = services.BuildServiceProvider();
+        var settings = new LiveBoardSettings { ChannelId = -1001234567890, MessageId = 42 };
+        using var worker = new LiveBoardBackgroundService(NullLogger<LiveBoardBackgroundService>.Instance,
+            provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new AppSettings { LiveBoardSettings = settings }));
+        var cycle = typeof(LiveBoardBackgroundService).GetMethod("RunCycleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        try
+        {
+            for (var i = 0; i < 4; i++)
+                await ((Task)cycle.Invoke(worker, [settings, checkAt, cancellation.Token])!).WaitAsync(TimeSpan.FromSeconds(5));
+
+            var days = (System.Collections.IDictionary)typeof(LiveBoardBackgroundService)
+                .GetField("_days", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+            var snapshot = days[today]!;
+            var matches = (List<MatchDto>)snapshot.GetType().GetProperty("Matches")!.GetValue(snapshot)!;
+            var html = LiveBoardMessageFormatter.FormatSourceBoard(matches, checkAt, now, 20, new HashSet<int>());
+            if (!html.Contains("Recovered home") || !html.Contains("API home") || matches.Count(m => m.Status.IsInProgress()) != 2)
+                throw new Exception("A partial JSON scoreboard hid the game available in the visible calendar.");
+        }
+        finally { cancellation.Cancel(); }
+        Console.WriteLine("PASS: visible calendar recovers a live game from a partial successful scoreboard");
+    }
+
     private static async Task CheckTomorrowRecoveryAsync()
     {
         var now = DateTimeOffset.UtcNow;
@@ -194,6 +244,7 @@ internal static class WorkerIsolationChecks
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<List<MatchDto>> Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<int, Task<List<MatchDto>>> Calendar = _ => Task.FromResult(new List<MatchDto>());
+        public Func<int, Task<List<MatchDto>>>? Visible;
         public Task<List<MatchDto>> GetDayAsync(int offset, CancellationToken ct) => Calendar(offset);
         public bool FailLive;
         public async Task<List<MatchDto>?> GetLiveScoresAsync(CancellationToken ct)
@@ -202,7 +253,7 @@ internal static class WorkerIsolationChecks
             if (FailLive) throw new TimeoutException("Live source unavailable");
             return await Release.Task.WaitAsync(ct);
         }
-        public Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct) => GetDayAsync(offset, ct);
+        public Task<List<MatchDto>> GetVisibleScoresAsync(int offset, CancellationToken ct) => Visible?.Invoke(offset) ?? GetDayAsync(offset, ct);
         public Task<MatchDto?> GetStatisticsAsync(MatchDto match, CancellationToken ct) => Task.FromResult<MatchDto?>(null);
         public Task<MatchDto?> GetArchivedStatisticsAsync(MatchDto match, CancellationToken ct) => GetStatisticsAsync(match, ct);
         public Task<MatchDto?> GetDetailAsync(MatchDto match, CancellationToken ct) => GetStatisticsAsync(match, ct);

@@ -1,36 +1,60 @@
-# Varzesh3 hybrid live board
+# رفتار بورد زندهٔ فوتبال در تلگرام
 
-## Architecture (2026-12-04)
+این سند رفتار پیاده‌سازی فعلی بورد و سناریوهای رگرسیون آن را ثبت می‌کند. هنگام تغییر بورد، رفتارهای این سند را حفظ کنید مگر آنکه درخواست تغییر صریحاً شامل همان رفتار باشد.
 
-- Daily calendar: load the saved snapshots and fetch each date independently. Keep yesterday and today after their first successful fetch of the Tehran day. Recheck tomorrow every 20 minutes for incomplete data or fixture changes. Persist validated snapshots without blocking live polling.
-- Fast live lane: after today's calendar is available, check today's public JSON scoreboard every 20 seconds. Merge status, scores and minute into the saved fixtures while keeping the saved fixture schedule.
-- If tomorrow's first calendar read fails and it has no saved snapshot, retry after one minute. Temporary API failures can use the visible calendar while direct API requests are paused.
-- Match detail lane: request public match JSON for active/due matches (goals, cards, substitutions). Requests run independently with bounded concurrency, at least 30 seconds apart per match to reduce API load. An unavailable or incompatible API falls back to the visible match page.
-- Supplementary lane: use one shared Playwright browser context and up to four concurrent match tabs. Close each tab when its fetch succeeds, fails, or exhausts its 15-second read budget, then let the next eligible match use the slot.
-- The board worker merges completed tasks independently, prevents old match states from replacing newer states, preserves known details when a source fails, and updates the existing pinned rich Telegram message. No waiting for supplementary statistics before publishing scores.
-- Daily promotion sends a silent message linking to the pinned board. The bot reserves the next send for 24 hours later per channel,
-  and the reservation survives restarts. On upgrade, the first daily deadline is 24 hours after the last hourly reservation.
-  A separate hosted worker handles promotion scheduling and its 20-second request budget independently of score updates and news publishing.
-- Time displayed uses the completion of the latest successful source request in Tehran time, including checks with no changes. Request start timestamps are retained separately to prevent late responses from overwriting newer observations. Telegram flood limits and transient errors remain respected.
+## پیام بورد در کانال
 
-## Source and limitations
+- بورد یک پیام پین‌شدهٔ راست‌به‌چپ از نوع Telegram Rich Message است. سرویس ابتدا شناسهٔ تنظیم‌شده یا شناسهٔ ذخیره‌شده برای همان کانال را استفاده می‌کند. در صورت نیاز پیام را بی‌صدا می‌سازد و شناسه را ذخیره می‌کند. اگر پین موفق نشود، تلاش بعدی روی همان پیام است. پس از راه‌اندازی مجدد هم ویرایش روی همان پیام انجام می‌شود.
+- سربرگ بورد عنوان، تاریخ و زمان دریافت داده را نشان می‌دهد. عنوان بخش‌ها و نام رقابت‌ها متن ساده‌اند. در چیدمان عادی هر مسابقه یک پس‌زمینهٔ پهنِ نقل‌قول تلگرام دارد و یک سلول بدون حاشیه و رنگ ردیفی، متن را در همان پس‌زمینه وسط‌چین می‌کند. ظاهر و رنگ پس‌زمینه تابع نمایش تلگرام است.
+- بازی‌های زنده در بخش همیشه باز می‌آیند. «بازی‌های امروز»، «بازی‌های دیروز» و «بازی‌های فردا» هرکدام جداگانه باز می‌شوند. خط ممتد تلگرام بخش‌ها را جدا می‌کند. مرز هر روز نیمه‌شب تهران است. بازی زندهٔ امروز در فهرست امروز هم یک ردیف خلاصه دارد. پس از پایان بازی فقط نام تیم‌ها و نتیجه باقی می‌ماند. بازیِ دیروز که هنوز زنده است در بخش زنده دیده می‌شود.
+- متن مسابقه راست‌به‌چپ و وسط‌چین است. در بخش زنده نام تیم‌ها بدون لوگو، همراه نتیجه، دقیقه یا مرحلهٔ مسابقه، رویدادهای موجود و آمار دریافت‌شده نمایش داده می‌شود. اعداد و برچسب‌های رابط فارسی‌اند و نام تیم‌ها و بازیکنان از منبع حفظ می‌شود. رویداد تازه برای دو دقیقه برجسته است. تکرار همان داده زمان برجسته‌سازی را تمدید نمی‌کند.
+- تقویم واقعاً خالی با متن «بازی‌ای برای این روز ثبت نشده است» نمایش داده می‌شود. اگر دادهٔ روز ناقص یا در دسترس نباشد و ردیفی برای نمایش وجود نداشته باشد، بخش با «—» نمایش داده می‌شود. شروع سرد بدون داده، پیام قبلی را با پیام خالی جایگزین نمی‌کند.
+- قالب‌بند در تقویم بسیار بزرگ ابتدا ردیف‌ها را بدون پس‌زمینهٔ مجزا فشرده می‌کند و پیش از حذف جزئیات رویداد، آمار را کنار می‌گذارد. سقف‌های قالب‌بند ۳۲٬۷۶۸ نویسهٔ متن و ۵۰۰ بلوک است. اگر حتی نسخهٔ فشرده در یک پیام جا نشود، آخرین پیام معتبر حفظ می‌شود.
+- ویرایش تلگرام جدا از خواندن داده انجام می‌شود. محتوای تکراری با اثرانگشت ذخیره‌شده دوباره ارسال نمی‌شود. در پاسخ ۴۲۹، ویرایش بعدی تا مهلت اعلام‌شدهٔ تلگرام عقب می‌افتد.
 
-Public site JSON endpoints observed/documented by the community: `https://web-api.varzesh3.com/v2.0/livescore/today`, `/-1`, `/1`, and `/v2.0/football/matches/{matchId}`. These are not a guaranteed official API contract. SignalR/WebSocket support is not confirmed. The match JSON sample exposes events but not all statistics; DOM statistics are therefore retained.
+## دریافت و ادغام داده‌های ورزش۳
 
-## Verification
+| بخش | رفتار فعلی |
+| --- | --- |
+| تقویم دیروز، امروز و فردا | هر تاریخ جداگانه خوانده و اعتبارسنجی می‌شود. بورد تصویر ذخیره‌شدهٔ هر روز را از PostgreSQL بازیابی می‌کند. پس از اولین دریافت موفقِ دیروز و امروز در روز جاری تهران، تقویم کامل آن‌ها ثابت می‌ماند و وضعیت مسابقه‌ها جداگانه به‌روزرسانی می‌شود. برنامهٔ معتبر فردا هر ۲۰ دقیقه دوباره بررسی می‌شود. |
+| بازیابی تقویم فردا | پاسخ خالی یا ناموفق باعث حذف برنامهٔ ذخیره‌شده نمی‌شود. تلاش بعدی پس از یک دقیقه است. تصویر خالیِ فردا پس از راه‌اندازی مجدد هم با همین فاصله در اولویت بررسی قرار می‌گیرد. نشانهٔ خالیِ صفحه بدون تاریخ برای تأیید روز کافی نیست. |
+| نتیجه و وضعیت زنده | دریافت از JSON امروز حدود هر ۲۰ ثانیه و مستقل از بارگیری تقویم کامل است، از جمله در شروع برنامه و نیمه‌شب. نتیجه و دقیقه با برنامه ادغام می‌شوند و یک مسابقهٔ زنده می‌تواند پیش از رسیدن تقویم کشف شود. حتی اگر دریافت JSON موفق باشد، حذف یک بازی زندهٔ شناخته‌شده یا باقی‌ماندن بازی روی ساعت شروع پس از گذشت یک دقیقه باعث بررسی مستقل تقویم قابل مشاهده می‌شود. در این وضعیت، بررسی پشتیبان امروز حداکثر یک بار در دقیقه شروع می‌شود. |
+| رویداد و آمار زنده | بررسی رویدادهای هر بازی در جریان یا رسیده به زمان شروع، دست‌کم ۳۰ ثانیه فاصله دارد. بازخوانی آمار از صفحهٔ بازی صف جداگانه و حداکثر چهار وظیفهٔ هم‌زمان دارد. مهلت هر خواندن آمار ۱۵ ثانیه است. نتیجه و وضعیت بدون انتظار برای رویدادها، آمار یا یک درخواست کند منتشر می‌شوند. |
 
-Check malformed/wrong match JSON, goal/card/substitution mapping, calendar date isolation, monotonic score/status merging, missing statistics, failure fallback, and unchanged single-message expandable board. Confirm response times and data freshness on Hostless after deployment. No GitHub Actions change is required.
+قواعد ادغام:
 
-## Refresh resilience and live layout
+- دادهٔ هر مسابقه با شناسه و تاریخ همان بازی تطبیق داده می‌شود. پاسخ قدیمی نباید وضعیت، دقیقه یا نتیجهٔ تازه‌تر را عقب ببرد. پایان تأییدشده با پاسخ قدیمی دوباره زنده نمی‌شود. پاسخ زنده‌ای که دقیقه ندارد، اگر همان وضعیت را تأیید کند دقیقهٔ قبلی را حفظ می‌کند.
+- در خطای منبع یا پاسخ ناقص، اطلاعات معتبر قبلی حفظ می‌شوند. وضعیت زندهٔ متوقف و تأییدنشده می‌تواند از بخش زنده کنار برود، بدون اینکه برای بازی پایان ثبت شود.
+- «آخرین به‌روزرسانی» به وقت تهران از زمان پایان آخرین دریافت موفق داده به دست می‌آید، حتی اگر محتوا تغییر نکرده باشد. زمان شروع درخواست برای ترتیب ادغام جداگانه نگه داشته می‌شود. خطای دریافت و تکمیل آرشیو ساعت تازگی بورد را جلو نمی‌برند.
+- JSON عمومی ورزش۳ و صفحهٔ قابل مشاهده دو مسیر دریافت‌اند. API قرارداد رسمی تضمین‌شده ندارد. خطای ۴۲۹ یا ۴۰۳ درخواست مستقیم را دست‌کم پنج دقیقه و در صورت `Retry-After` طولانی‌تر متوقف می‌کند. این مکث برای ۵xx یک دقیقه و برای خطای شبکه ۳۰ ثانیه است.
 
-Event JSON is polled no more often than every 30 seconds per active match; supplementary tabs remain independent. HTTP 429/403 responses pause direct API calls for at least five minutes (or longer if Retry-After requests it), HTTP 5xx for one minute, and network failures for 30 seconds. Logs record the actual status and cooldown, without claiming an upstream block without evidence. A failed fetch never advances the successful-fetch timestamp. API halftime/full-time transitions take precedence over older browser observations. Match cards use a stopwatch, separate chronological team event lines with player/assist/substitution names and a dedicated statistics section; recent events are marked inline rather than repeated. Names that are missing from the source are not invented.
+## آرشیو و پیام معرفی
 
-## Independent final-match archive
+- آرشیوِ ورزش۳ داخل `LiveBoardBackgroundService` اجرا می‌شود. در هر لحظه حداکثر یک بازی تمام‌شده از امروز یا دیروز آرشیو می‌شود و کار زنده یا شروع بازی در پنج دقیقهٔ آینده اولویت دارد. پیش از ادغام، شناسه، زمان و نتیجهٔ نهایی بررسی می‌شوند. زمان تکمیل رویدادها و آمار جداگانه در تصویر روز ذخیره می‌شود تا پس از راه‌اندازی مجدد فقط بخش ناقص دوباره خوانده شود. فاصلهٔ شروع کارها دست‌کم ۶۰ ثانیه است و تلاش مجدد برای مورد ناقص پس از ۱۰ دقیقه انجام می‌شود. آرشیو، جزئیات را به کارت خلاصهٔ بازی تمام‌شده اضافه نمی‌کند.
+- پیام معرفی بورد سرویس جداگانه دارد و بی‌صدا به همان پیام پین‌شده لینک می‌دهد. نوبت بعدی پیش از ارسال در پایگاه داده برای همان کانال رزرو می‌شود و پس از راه‌اندازی مجدد باقی می‌ماند. فاصلهٔ نوبت‌ها ۲۴ ساعت است. حتی اگر دریافت پاسخ تلگرام تأیید نشود، نوبت رزروشده حفظ می‌شود تا ارسال تکراری رخ ندهد.
+- فعال‌سازی بورد و انتشار خبر جداگانه‌اند. بورد و معرفی روزانه با `LiveBoardSettings__Enabled` و انتشار خبر با `Worker__PublishingEnabled` کنترل می‌شوند. بخش «راه‌اندازی پیام بورد فوتبال» در [راهنمای استقرار](../DEPLOYMENT_FA.md) تنظیمات بات، کانال و پیام را توضیح می‌دهد. `GET /api/LiveBoard/Status` فقط تنظیمات را برمی‌گرداند. مقدار `messageId` در این پاسخ، شناسهٔ تنظیم‌شده است و موفقیت پین یا تازگی داده را تأیید نمی‌کند.
 
-Finished games from today and yesterday are collected by a dedicated single-job archival lane, not by the live detail or live statistics tasks. It gets final event JSON and the public match page using a separate browser context, verifies ID, date and final score, merges available event/player/statistics data into the existing persisted daily snapshot, and records completion separately for each source. A successful source is not fetched again after restart; incomplete/failed sources retry after ten minutes, with a minimum 60-second interval between archival jobs. The archival lane never advances the live freshness clock or modifies the score-only finished-match board layout.
+## محل تغییر در کد
 
-News queue cleanup evaluates highlight titles with the same .NET matcher as ingestion, in pages of 500 titles. It does not execute the .NET regex in PostgreSQL. News publication still requires `Worker__PublishingEnabled=true`, independently of `LiveBoardSettings__Enabled`.
+| موضوع | فایل |
+| --- | --- |
+| زمان‌بندی، ادغام تقویم، آرشیو ورزش۳ و انتشار پیام | [LiveBoardBackgroundService.cs](../src/TelegramAggregator.WebAPI/BackgroundServices/LiveBoardBackgroundService.cs) |
+| خواندن JSON و صفحهٔ ورزش۳ | [Varzesh3LiveBoardService.cs](../src/TelegramAggregator.WebAPI/Services/LiveBoard/Varzesh3LiveBoardService.cs) |
+| قواعد ادغام وضعیت و جزئیات | [LiveBoardUpdates.cs](../src/TelegramAggregator.WebAPI/Models/LiveBoard/LiveBoardUpdates.cs) |
+| پیام فعلی بورد | [LiveBoardMessageFormatter.cs](../src/TelegramAggregator.WebAPI/Services/LiveBoard/LiveBoardMessageFormatter.cs)، متد `FormatSourceBoard` |
+| زمان‌بندی معرفی و ثبت نوبت ارسال | [LiveBoardPromotionBackgroundService.cs](../src/TelegramAggregator.WebAPI/BackgroundServices/LiveBoardPromotionBackgroundService.cs)، [LiveBoardPromotionPublisher.cs](../src/TelegramAggregator.WebAPI/Services/LiveBoard/LiveBoardPromotionPublisher.cs) |
 
-Tomorrow calendar recovery: empty future-day results are provisional and never replace a saved schedule. Empty or failed tomorrow requests retry after one minute, including empty snapshots loaded after restart; valid nonempty schedules retain the twenty-minute refresh interval. Undated DOM empty markers cannot confirm a selected calendar day. Smoke checks reproduce empty-response data loss and verify retention, timeout recovery, restart scheduling, and rendered fixtures.
+`Program.cs` سرویس بورد ورزش۳ و سرویس معرفی را ثبت می‌کند. `LiveBoardArchiveService`، مسیر فوت‌موب و متد قالب‌بندی `Format` از پیاده‌سازی قبلی باقی مانده‌اند. برای تأیید رفتار پیام فعلی، مسیر `FormatSourceBoard` و مرز نیمه‌شب تهران را بررسی کنید. بعضی آزمون‌های مسیر قبلی هنوز مرز ساعت ۰۱:۰۰ را پوشش می‌دهند.
 
-Live discovery runs every twenty seconds independently of full calendar loading, including startup and Tehran midnight. A successful live response can create today's initial match snapshot while the full calendar is still pending. Missing minutes in otherwise matching live heartbeats preserve the known minute and refresh the status confirmation instead of hiding the match as stale. Failed source requests do not advance the receipt clock.
+## بررسی رگرسیون پیش از تحویل تغییرات
+
+1. درخواست را به رفتارهایی که باید تغییر کنند وصل کنید. برای بخش‌های درگیر، از جدول زیر سناریوی حفظ رفتار را پیدا کنید. اگر سناریوی تغییر رفتاری پوشش ندارد، آزمونی اضافه کنید که با بازگشت ایراد شکست بخورد.
+2. از ریشهٔ مخزن `dotnet run --project tests/SmokeChecks -c Release` را اجرا کنید. آزمون‌های بورد در [Program.cs](../tests/SmokeChecks/Program.cs) و [WorkerIsolationChecks.cs](../tests/SmokeChecks/WorkerIsolationChecks.cs) هستند.
+3. اگر تغییر به رفتار واقعی تلگرام یا تغییرات منبع بیرونی وابسته است، نتیجهٔ بررسی در کانال آزمایشی یا با دادهٔ واقعی را جداگانه گزارش کنید. اگر چنین بررسی‌ای انجام نشد، این محدودیت را در گزارش تحویل ثبت کنید. بندهای همین سند را برای هر تغییر عمدی در رفتار به‌روز کنید.
+
+| نوع تغییر | سناریوهایی که باید حفظ شوند |
+| --- | --- |
+| منبع یا تقویم | بازی زنده هنگام شروع سرد و نیمه‌شب قابل کشف است. پاسخ اشتباه برای یک روز وارد روز دیگر نمی‌شود. پاسخ خالی، خطا یا راه‌اندازی مجدد برنامهٔ ثبت‌شدهٔ فردا را پاک نمی‌کند. |
+| ادغام نتیجه، رویداد یا آمار | پاسخ دیررس نتیجه یا مرحله را عقب نمی‌برد. دریافت بدون دقیقه، دقیقهٔ قبلی را نگه می‌دارد. خطای جزئیات، دادهٔ معتبر و ساعت دریافت موفق را خراب نمی‌کند. |
+| قالب پیام | پیام واحد با سه بخش روزانه بازشدنی، نام‌های منبع، نمایش مرحلهٔ بازی و نتیجهٔ خلاصهٔ بازی تمام‌شده حفظ می‌شود. تقویم بزرگ ابتدا جزئیات را فشرده می‌کند. روز ناقص به‌عنوان روز بدون بازی نمایش داده نمی‌شود. |
+| انتشار، آرشیو یا معرفی | شناسهٔ پیام در شروع مجدد دوباره استفاده می‌شود. کندی ویرایش یا آرشیو دریافت نتیجه را متوقف نمی‌کند. آرشیو به بازی زنده اولویت می‌دهد و تکمیل هر منبع باقی می‌ماند. معرفی به همان پیام لینک می‌دهد و رزرو روزانه تکرار نمی‌شود. |

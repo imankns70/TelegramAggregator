@@ -250,7 +250,6 @@ public class LiveBoardBackgroundService(
             if (scores != null && ToDate(scores.FetchedAt) == today
                 && (scores.Matches.Count != 0 || snapshot.Matches.Count == 0))
             {
-                _scoreFeedNeedsFallback = false;
                 RecordSuccessfulFetch(scores.CompletedAt ?? scores.FetchedAt);
                 var byId = scores.Matches.Where(m => ToDate(m.StartUtc) == today).ToDictionary(m => m.SourceMatchId);
                 var changed = false;
@@ -270,6 +269,12 @@ public class LiveBoardBackgroundService(
                     _apiSuccess[fresh.SourceMatchId] = scores.FetchedAt;
                     changed = true;
                 }
+                // A successful HTTP response can still omit live games or keep showing a kickoff time.
+                _scoreFeedNeedsFallback = merged.Any(match => NeedsKickoffConfirmation(match, now)
+                        || match.Status.IsInProgress()
+                            && (!byId.TryGetValue(match.SourceMatchId, out var observed)
+                                || observed.Status is MatchStatus.Upcoming or MatchStatus.Unknown))
+                    || byId.Values.Any(match => !knownIds.Contains(match.SourceMatchId) && NeedsKickoffConfirmation(match, now));
                 if (changed)
                 {
                     _days[today] = new DaySnapshot(snapshot.FetchedAt, merged, scores.CompletedAt);
@@ -324,7 +329,7 @@ public class LiveBoardBackgroundService(
         // Only one browser calendar verification at a time; it never blocks the live API lane.
         if (_verificationTasks.Count == 0)
         {
-            var fallbackDays = _scoreFeedNeedsFallback && NextTodayStatusRefresh(now) != null ? new[] { today } : Array.Empty<DateOnly>();
+            var fallbackDays = _scoreFeedNeedsFallback ? new[] { today } : Array.Empty<DateOnly>();
             var date = AllMatches(now).Where(m => NeedsStatusVerification(m, now))
                 .Select(m => ToDate(m.StartUtc)).Concat(fallbackDays).Distinct()
                 .Where(d => d >= today.AddDays(-1) && d <= today && _verificationDue.GetValueOrDefault(d) <= now)
@@ -332,7 +337,7 @@ public class LiveBoardBackgroundService(
                 .Select(d => (DateOnly?)d).FirstOrDefault();
             if (date is { } day)
             {
-                _verificationDue[day] = now.AddMinutes(2);
+                _verificationDue[day] = now.AddMinutes(day == today && _scoreFeedNeedsFallback ? 1 : 2);
                 _verificationTasks[day] = VerifyVisibleStatusesAsync(scraper, day.DayNumber - today.DayNumber, today, ct);
             }
         }
@@ -782,6 +787,9 @@ public class LiveBoardBackgroundService(
     }
     internal static bool ShouldPollMatch(MatchDto match, DateTimeOffset now) => match.Status.IsInProgress()
         || match.Status == MatchStatus.Upcoming && match.StartUtc <= now && match.StartUtc >= now.AddHours(-4);
+
+    private static bool NeedsKickoffConfirmation(MatchDto match, DateTimeOffset now) =>
+        match.Status == MatchStatus.Upcoming && match.StartUtc <= now.AddMinutes(-1) && ShouldPollMatch(match, now);
 
     internal static bool NeedsStatusVerification(MatchDto match, DateTimeOffset now)
     {
