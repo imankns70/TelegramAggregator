@@ -41,13 +41,17 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
 
     private const int RichMessageTextLimit = 32_768;
     private const int RichMessageBlockLimit = 500;
+    // Telegram lists 📝 as the alternative emoji for this animated green dot.
+    private const string AnimatedLiveIndicator = """<tg-emoji emoji-id="5927051870592835051">📝</tg-emoji>""";
 
     internal static string FormatSourceBoard(IReadOnlyList<MatchDto> matches,
-        DateTimeOffset now, DateTimeOffset? lastFetch, int refreshSeconds, IReadOnlySet<int> incompleteDays)
+        DateTimeOffset now, DateTimeOffset? lastFetch, int refreshSeconds, IReadOnlySet<int> incompleteDays,
+        bool animateLiveIndicator = false)
     {
         var date = LiveBoardMatchDay.ToTehran(now).Date;
         var live = matches.Where(m => LiveBoardUpdates.ShouldDisplayLive(m, now))
             .OrderBy(m => m.CompetitionDisplayOrder).ThenBy(m => m.StartUtc).ToList();
+        var liveIndicator = animateLiveIndicator && live.Count > 0 ? AnimatedLiveIndicator : "🟢";
 
         // Prefer full details; if an exceptionally large calendar approaches Telegram's
         // rich-message limits, compact the live statistics before removing any fixture.
@@ -80,7 +84,7 @@ public class LiveBoardMessageFormatter : ILiveBoardMessageFormatter
                 html.Append($"<br>🕒 آخرین به‌روزرسانی {ToPersianNumerals(LiveBoardMatchDay.ToTehran(time).ToString("HH:mm:ss"))}");
             html.AppendLine("</p>");
 
-            html.AppendLine("<p>🟢 <b>بازی‌های زنده</b></p>");
+            html.AppendLine($"<p>{liveIndicator} <b>بازی‌های زنده</b></p>");
             if (live.Count > 0)
             {
                 foreach (var group in live.GroupBy(m => new { m.CompetitionName, m.SourceCompetitionId }))

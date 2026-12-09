@@ -5,6 +5,7 @@ namespace TelegramAggregator.WebAPI.Models.LiveBoard
         public bool Enabled { get; set; }
         public long ChannelId { get; set; }
         public int MessageId { get; set; }
+        public bool AnimateLiveIndicator { get; set; }
         public const int DefaultLiveRefreshSeconds = 15;
         public const int TodayStatusRefreshSeconds = 20;
 

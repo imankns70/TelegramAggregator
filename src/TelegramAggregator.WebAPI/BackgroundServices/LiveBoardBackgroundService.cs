@@ -17,11 +17,13 @@ namespace TelegramAggregator.WebAPI.BackgroundServices;
 public class LiveBoardBackgroundService(
     ILogger<LiveBoardBackgroundService> logger,
     IServiceScopeFactory scopeFactory,
-    IOptions<AppSettings> appSettings) : BackgroundService
+    IOptions<AppSettings> appSettings,
+    TimeProvider? timeProvider = null) : BackgroundService
 {
     private static readonly TimeSpan CalendarRefreshInterval = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan MissingTomorrowRetryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan TodayStatusInterval = TimeSpan.FromSeconds(LiveBoardSettings.TodayStatusRefreshSeconds);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly Dictionary<DateOnly, DaySnapshot> _days = new();
     private readonly HashSet<DateOnly> _loadedDates = new();
     private readonly Dictionary<DateOnly, DateTimeOffset> _nextRefresh = new();
@@ -63,7 +65,7 @@ public class LiveBoardBackgroundService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var started = DateTimeOffset.UtcNow;
+            var started = _clock.GetUtcNow();
             try
             {
                 await RunCycleAsync(settings, started, stoppingToken);
@@ -72,7 +74,7 @@ public class LiveBoardBackgroundService(
             {
                 logger.LogError(ex, "Varzesh3 live board cycle failed.");
             }
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock.GetUtcNow();
             var liveInterval = TimeSpan.FromSeconds(Math.Max(1, settings.LiveRefreshSeconds));
             var delay = HasLiveWork(now) ? liveInterval - (now - started)
                 : TimeSpan.FromMinutes(Math.Max(1, settings.OfflineRefreshMinutes));
@@ -111,10 +113,11 @@ public class LiveBoardBackgroundService(
         if (_lastCycleDay != today)
         {
             _lastCycleDay = today;
-            _lastSuccessfulDataFetch = null;
             _liveScoresAttempted = default;
             _scoreFeedNeedsFallback = false;
             _nextRefresh.Clear();
+            // Offsets on outstanding requests refer to the old Tehran day.
+            _calendarTasks.Clear();
         }
         var desired = new[] { -1, 0, 1 }.Select(offset => (Offset: offset, Date: today.AddDays(offset))).ToList();
         var dates = desired.Select(d => d.Date).ToHashSet();
@@ -176,11 +179,12 @@ public class LiveBoardBackgroundService(
             _calendarTasks.Remove(date);
             if (task.StartedDay != today) continue;
             var fresh = await task.Fetch;
-            // An empty future schedule is provisional: the source can briefly return
-            // no rows during hydration or before tomorrow's fixtures are published.
-            // Retain a known schedule and retry independently of live score polling.
+            var carriedCalendar = offset <= 0 && _days.TryGetValue(date, out var savedCalendar)
+                && ToDate(savedCalendar.FetchedAt) < today && savedCalendar.Matches.Count > 0;
+            // A transient empty response during rollover must not erase the calendar
+            // that moved from yesterday's Today/Tomorrow tabs to today's Yesterday/Today.
             if (fresh == null || fresh.Matches.Any(m => ToDate(m.StartUtc) != date)
-                || (offset > 0 && fresh.Matches.Count == 0))
+                || (fresh.Matches.Count == 0 && (offset > 0 || carriedCalendar)))
             {
                 if (offset > 0 && fresh is { Matches.Count: 0 })
                     logger.LogWarning("Tomorrow calendar {Date} was empty; retaining the saved schedule and retrying in one minute.", date);
@@ -209,10 +213,10 @@ public class LiveBoardBackgroundService(
                 LiveBoardUpdates.UpdateHighlights(match, prior, fresh.FetchedAt);
                 return match;
             }).ToList();
-            // Keep independently confirmed results if today's schedule omits their rows.
+            // Keep carried fixtures missing from the first refresh and independently confirmed results.
             var known = matches.Select(m => m.SourceMatchId).ToHashSet();
             matches.AddRange(previous.Values.Where(m => ToDate(m.StartUtc) == date
-                && (m.Status.IsInProgress() || (offset == 0 && m.Status == MatchStatus.Finished))
+                && (carriedCalendar || m.Status.IsInProgress() || (offset == 0 && m.Status == MatchStatus.Finished))
                 && known.Add(m.SourceMatchId)));
             _days[date] = new DaySnapshot(fresh.FetchedAt, matches, fresh.CompletedAt);
             _failedDays.Remove(date);
@@ -236,7 +240,7 @@ public class LiveBoardBackgroundService(
             _nextRefresh.Remove(date);
             _calendarTasks[date] = (today, FetchCalendarAsync(offset, date, today, ct));
         }
-        if (ToDate(DateTimeOffset.UtcNow) != today) return;
+        if (ToDate(_clock.GetUtcNow()) != today) return;
 
         var scraper = scope.ServiceProvider.GetRequiredService<IVarzesh3LiveBoardService>();
         var statisticsInterval = TimeSpan.FromSeconds(settings.LiveRefreshSeconds);
@@ -294,19 +298,19 @@ public class LiveBoardBackgroundService(
         {
             _verificationTasks.Remove(date);
             var result = await task;
-            if (result == null) continue;
+            if (result == null || ToDate(result.FetchedAt) != today || !dates.Contains(date)) continue;
             RecordSuccessfulFetch(result.CompletedAt ?? result.FetchedAt);
             if (!_days.TryGetValue(date, out var saved))
             {
                 if (!result.Matches.Any(m => m.Status.IsInProgress() && ToDate(m.StartUtc) == date)) continue;
                 saved = new DaySnapshot(DateTimeOffset.MinValue, []);
             }
-            var incoming = result.Matches.ToDictionary(m => m.SourceMatchId);
+            var incoming = result.Matches.Where(m => ToDate(m.StartUtc) == date).ToDictionary(m => m.SourceMatchId);
             var count = 0;
             var merged = saved.Matches.Select(prior =>
             {
                 if (date != today && !(NeedsStatusVerification(prior, now) || ShouldPollMatch(prior, now))) return prior;
-                if (!incoming.TryGetValue(prior.SourceMatchId, out var observation) || ToDate(observation.StartUtc) != date) return prior;
+                if (!incoming.TryGetValue(prior.SourceMatchId, out var observation)) return prior;
                 var update = LiveBoardUpdates.ApplyScoreboardStatus(prior, observation, result.FetchedAt);
                 if (update == null) return prior;
                 count++;
@@ -506,7 +510,7 @@ public class LiveBoardBackgroundService(
             _dirtyDates.Remove(date);
         }
 
-        if (ToDate(DateTimeOffset.UtcNow) != today) return;
+        if (ToDate(_clock.GetUtcNow()) != today) return;
         var matchesToShow = AllMatches(now).Select(m =>
         {
             if (m.Status.IsInProgress() && m.LastLiveProgressUtc == null)
@@ -530,10 +534,10 @@ public class LiveBoardBackgroundService(
             .Concat(matchesToShow.Select(m => m.LastStatusFetchedAt)).Max();
         if (_lastSuccessfulDataFetch is { } liveFetch && (lastFetch == null || liveFetch > lastFetch.Value))
             lastFetch = liveFetch;
-        // Don't replace a previously published board with blank data during startup.
-        if (lastFetch == null && _days.Count == 0) return;
+        // Keep the published board until there is dated data to display or a confirmed empty day.
+        if (matchesToShow.Count == 0 && incomplete.Count == desired.Count) return;
         var content = LiveBoardMessageFormatter.FormatSourceBoard(matchesToShow, now, lastFetch,
-            LiveBoardSettings.TodayStatusRefreshSeconds, incomplete);
+            LiveBoardSettings.TodayStatusRefreshSeconds, incomplete, settings.AnimateLiveIndicator);
         // Telegram edits have their own bounded task, so a slow edit cannot stop fetching scores.
         if (_publishTask == null || _publishTask.IsCompleted)
             _publishTask = PublishLatestAsync(settings, content, ct);
@@ -573,7 +577,7 @@ public class LiveBoardBackgroundService(
 
     private async Task<DaySnapshot?> FetchCalendarAsync(int offset, DateOnly date, DateOnly startedDay, CancellationToken ct)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = _clock.GetUtcNow();
         try
         {
             using var scope = scopeFactory.CreateScope();
@@ -582,10 +586,10 @@ public class LiveBoardBackgroundService(
             budget.CancelAfter(TimeSpan.FromSeconds(55));
             var matches = await scraper.GetDayAsync(offset, budget.Token);
             var fetchedAt = observedAt;
-            if (ToDate(DateTimeOffset.UtcNow) != startedDay || matches.Any(m => ToDate(m.StartUtc) != date))
+            if (ToDate(_clock.GetUtcNow()) != startedDay || matches.Any(m => ToDate(m.StartUtc) != date))
                 return null;
             logger.LogInformation("Varzesh3 calendar {Date} returned {Count} football matches.", date, matches.Count);
-            return new DaySnapshot(fetchedAt, matches, DateTimeOffset.UtcNow);
+            return new DaySnapshot(fetchedAt, matches, _clock.GetUtcNow());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -672,12 +676,12 @@ public class LiveBoardBackgroundService(
             ? await Read(token => scraper.GetDetailAsync(match, token), "events") : null;
         var page = match.ArchivedStatisticsAt == null
             ? await Read(token => scraper.GetArchivedStatisticsAsync(match, token), "statistics") : null;
-        return new ArchiveSnapshot(match.SourceMatchId, ToDate(match.StartUtc), api, page, DateTimeOffset.UtcNow);
+        return new ArchiveSnapshot(match.SourceMatchId, ToDate(match.StartUtc), api, page, _clock.GetUtcNow());
     }
 
     private async Task<DetailSnapshot> FetchDetailAsync(MatchDto match, int refreshSeconds, CancellationToken ct)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = _clock.GetUtcNow();
         try
         {
             using var scope = scopeFactory.CreateScope();
@@ -685,7 +689,7 @@ public class LiveBoardBackgroundService(
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(Math.Max(8, refreshSeconds)));
             var update = await scraper.GetDetailAsync(match, budget.Token);
-            return new DetailSnapshot(update, observedAt, DateTimeOffset.UtcNow);
+            return new DetailSnapshot(update, observedAt, _clock.GetUtcNow());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -700,14 +704,14 @@ public class LiveBoardBackgroundService(
 
     private async Task<DaySnapshot?> VerifyVisibleStatusesAsync(IVarzesh3LiveBoardService scraper, int offset, DateOnly startedDay, CancellationToken ct)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = _clock.GetUtcNow();
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(45));
             var matches = await scraper.GetVisibleScoresAsync(offset, budget.Token).WaitAsync(budget.Token);
             var fetched = observedAt;
-            return ToDate(DateTimeOffset.UtcNow) == startedDay ? new DaySnapshot(fetched, matches, DateTimeOffset.UtcNow) : null;
+            return ToDate(_clock.GetUtcNow()) == startedDay ? new DaySnapshot(fetched, matches, _clock.GetUtcNow()) : null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -718,14 +722,14 @@ public class LiveBoardBackgroundService(
 
     private async Task<DaySnapshot?> FetchLiveScoresAsync(IVarzesh3LiveBoardService scraper, CancellationToken ct)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = _clock.GetUtcNow();
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(8));
             var data = await scraper.GetLiveScoresAsync(budget.Token);
-            return data == null || ToDate(observedAt) != ToDate(DateTimeOffset.UtcNow)
-                ? null : new DaySnapshot(observedAt, data, DateTimeOffset.UtcNow);
+            return data == null || ToDate(observedAt) != ToDate(_clock.GetUtcNow())
+                ? null : new DaySnapshot(observedAt, data, _clock.GetUtcNow());
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -736,12 +740,12 @@ public class LiveBoardBackgroundService(
 
     private async Task<DetailSnapshot> FetchStatisticsAsync(IVarzesh3LiveBoardService scraper, MatchDto match, CancellationToken ct)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = _clock.GetUtcNow();
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(15));
-            return new DetailSnapshot(await scraper.GetStatisticsAsync(match, budget.Token), observedAt, DateTimeOffset.UtcNow);
+            return new DetailSnapshot(await scraper.GetStatisticsAsync(match, budget.Token), observedAt, _clock.GetUtcNow());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return new DetailSnapshot(null, observedAt); }
         catch (Exception ex)
@@ -822,7 +826,7 @@ public class LiveBoardBackgroundService(
     private async Task PublishBoardAsync(IServiceProvider services, ILiveBoardRepository repo,
         LiveBoardSettings settings, string content, CancellationToken ct)
     {
-        if (DateTimeOffset.UtcNow < _editAllowedAfter) return;
+        if (_clock.GetUtcNow() < _editAllowedAfter) return;
         var bot = services.GetRequiredService<ITelegramBotClient>();
         // Reuse the current pinned message (including the previous text-format board).
         // The API supports editing its content to a rich message with the same ID.
@@ -837,7 +841,7 @@ public class LiveBoardBackgroundService(
         var key = $"published:{settings.ChannelId}:{messageId}";
         if (!_fingerprints.TryGetValue(messageId, out var previous))
             previous = await repo.GetStateAsync(key, ct);
-        if (previous == fingerprint || DateTimeOffset.UtcNow < _editAllowedAfter) return;
+        if (previous == fingerprint || _clock.GetUtcNow() < _editAllowedAfter) return;
         try
         {
             await RetryEditAsync(() => bot.EditMessageText(settings.ChannelId, messageId, text: null,
@@ -845,7 +849,7 @@ public class LiveBoardBackgroundService(
         }
         catch (ApiRequestException ex) when (ex.ErrorCode == 429)
         {
-            _editAllowedAfter = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, ex.Parameters?.RetryAfter ?? 30));
+            _editAllowedAfter = _clock.GetUtcNow().AddSeconds(Math.Max(1, ex.Parameters?.RetryAfter ?? 30));
             logger.LogWarning("Telegram rate limited board edits until {RetryAt}.", _editAllowedAfter);
             return;
         }

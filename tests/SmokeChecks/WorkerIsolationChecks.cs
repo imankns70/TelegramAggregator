@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using System.Reflection;
 using System.Text.Json;
+using Telegram.Bot;
 using TelegramAggregator.WebAPI.BackgroundServices;
 using TelegramAggregator.WebAPI.Data;
 using TelegramAggregator.WebAPI.Models;
@@ -16,6 +17,7 @@ internal static class WorkerIsolationChecks
         await CheckLiveWithoutCalendarAsync();
         await CheckPartialScoreboardAsync();
         await CheckTomorrowRecoveryAsync();
+        await CheckMidnightRolloverAsync();
         var now = DateTimeOffset.UtcNow;
         var repo = new Repository(now);
         var promotion = new Promotion();
@@ -208,6 +210,128 @@ internal static class WorkerIsolationChecks
         Console.WriteLine("PASS: empty tomorrow response preserves fixtures, retries within a minute, and recovers after restart");
     }
 
+    private static async Task CheckMidnightRolloverAsync()
+    {
+        var midnight = DateTimeOffset.Parse("2026-12-09T20:30:00Z");
+        var clock = new BoardClock { Now = midnight.AddSeconds(-1) };
+        var live = Fixture("Overnight live", midnight.AddMinutes(-60), MatchStatus.Live);
+        live.LastLiveProgressUtc = clock.Now;
+        live.LastStatusFetchedAt = clock.Now;
+        var finished = Fixture("Yesterday result", midnight.AddHours(-4), MatchStatus.Finished);
+        var scheduled = Fixture("Carried today fixture", midnight.AddHours(13), MatchStatus.Upcoming);
+        var secondScheduled = Fixture("Second carried fixture", midnight.AddHours(15), MatchStatus.Upcoming);
+        var newTomorrow = Fixture("New tomorrow fixture", midnight.AddHours(36), MatchStatus.Upcoming);
+        var lateCalendar = new TaskCompletionSource<List<MatchDto>>();
+        var oldTomorrowRequested = false;
+        var newTodayCalls = 0;
+        var repo = new Repository(clock.Now)
+        {
+            Tomorrow = DateOnly.FromDateTime(LiveBoardMatchDay.ToTehran(midnight).Date),
+            SavedMatches = [scheduled, secondScheduled],
+            CurrentMatches = [live, finished]
+        };
+        var scraper = new Scores
+        {
+            Visible = _ => Task.FromResult<List<MatchDto>>([]),
+            Calendar = offset =>
+            {
+                if (clock.Now < midnight)
+                {
+                    if (offset != 1) return Task.FromResult<List<MatchDto>>([]);
+                    oldTomorrowRequested = true;
+                    return lateCalendar.Task;
+                }
+                if (offset == 0) return Task.FromResult<List<MatchDto>>(++newTodayCalls == 1 ? [] : [scheduled]);
+                return Task.FromResult<List<MatchDto>>(offset == -1 ? [scheduled] : [newTomorrow]);
+            }
+        };
+        scraper.Release.SetResult([]);
+        using var telegram = new BoardEdits();
+        using var http = new HttpClient(telegram);
+        var bot = new TelegramBotClient("123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", http);
+        using var provider = new ServiceCollection()
+            .AddSingleton<ILiveBoardRepository>(repo)
+            .AddSingleton<IVarzesh3LiveBoardService>(scraper)
+            .AddSingleton<ITelegramBotClient>(bot)
+            .BuildServiceProvider();
+        var settings = new LiveBoardSettings { ChannelId = -1001234567890, MessageId = 42 };
+        using var worker = new LiveBoardBackgroundService(NullLogger<LiveBoardBackgroundService>.Instance,
+            provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new AppSettings { LiveBoardSettings = settings }), clock);
+        var cycle = typeof(LiveBoardBackgroundService).GetMethod("RunCycleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var publish = typeof(LiveBoardBackgroundService).GetField("_publishTask", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        await Tick(); await Tick(); await Tick();
+        if (!telegram.Latest.Contains("Overnight live") || !telegram.Latest.Contains("Carried today fixture"))
+            throw new Exception("The pre-midnight board did not have its live and cached tomorrow fixtures.");
+
+        clock.Now = midnight;
+        await Tick();
+        AssertSections(expectTomorrow: false);
+        await Tick(); await Tick();
+        AssertSections();
+        if (!oldTomorrowRequested || newTodayCalls != 1 || lateCalendar.Task.IsCompleted)
+            throw new Exception("The new day's calendar waited for an outstanding request from the old day.");
+
+        lateCalendar.SetResult([]);
+        clock.Now = midnight.AddSeconds(21);
+        await Tick(); await Tick();
+        if (newTodayCalls != 2) throw new Exception("The new day's empty response was not retried.");
+        AssertSections();
+        Console.WriteLine("PASS: Tehran midnight keeps the pinned board populated and dates separated during empty, wrong-day and partial calendar responses");
+
+        async Task Tick()
+        {
+            await ((Task)cycle.Invoke(worker, [settings, clock.Now, CancellationToken.None])!).WaitAsync(TimeSpan.FromSeconds(5));
+            if (publish.GetValue(worker) is Task task) await task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        void AssertSections(bool expectTomorrow = true)
+        {
+            var sections = telegram.Latest.Split("<hr/>");
+            if (sections.Length != 4
+                || !sections[0].Contains("Overnight live")
+                || !sections[1].Contains("بازی‌های امروز") || !sections[1].Contains("Carried today fixture")
+                || !sections[1].Contains("Second carried fixture") || sections[1].Contains("Yesterday result")
+                || !sections[2].Contains("بازی‌های دیروز") || !sections[2].Contains("Yesterday result")
+                || sections[2].Contains("Carried today fixture")
+                || !sections[3].Contains("بازی‌های فردا") || sections[3].Contains("New tomorrow fixture") != expectTomorrow
+                || sections[3].Contains("Carried today fixture"))
+                throw new Exception("Tehran midnight cleared fixtures or assigned them to the wrong sections.");
+        }
+
+        static MatchDto Fixture(string team, DateTimeOffset start, MatchStatus status) => new()
+        {
+            SourceMatchId = "v3:" + team, SourceCompetitionId = "v3:6", CompetitionName = "Test league",
+            HomeTeam = team, AwayTeam = "Opponent", StartUtc = start, Status = status, Minute = 60,
+            HomeScore = 1, AwayScore = 0
+        };
+    }
+
+    private sealed class BoardClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class BoardEdits : HttpMessageHandler
+    {
+        public string Latest { get; private set; } = "";
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.AbsolutePath.EndsWith("/editMessageText", StringComparison.OrdinalIgnoreCase) != true)
+                throw new InvalidOperationException("Midnight rollover must edit the existing pinned message.");
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (body.RootElement.GetProperty("message_id").GetInt32() != 42)
+                throw new InvalidOperationException("Midnight rollover must preserve the board message ID.");
+            Latest = body.RootElement.GetProperty("rich_message").GetProperty("html").GetString()!;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"result":{"message_id":42,"date":0,"chat":{"id":-1001234567890,"type":"channel"}}}""")
+            };
+        }
+    }
+
     private sealed class Promotion : ILiveBoardPromotionPublisher
     {
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -231,9 +355,15 @@ internal static class WorkerIsolationChecks
         public bool NoSnapshots;
         public DateOnly? Tomorrow;
         public List<MatchDto> SavedMatches = [];
+        public List<MatchDto> CurrentMatches = [];
         public Task<string?> GetStateAsync(string key, CancellationToken ct = default) => Task.FromResult<string?>(
             NoSnapshots ? null : key.StartsWith("pinned:") ? "true" : key.StartsWith("varzesh3:snapshot:")
-                ? JsonSerializer.Serialize(new { FetchedAt = now.AddMinutes(-25), Matches = Tomorrow is { } date && key.EndsWith(date.ToString("yyyyMMdd")) ? SavedMatches : new List<MatchDto>() }) : null);
+                ? JsonSerializer.Serialize(new { FetchedAt = now.AddMinutes(-25), Matches = MatchesFor(key) }) : null);
+        private List<MatchDto> MatchesFor(string key)
+        {
+            if (Tomorrow is { } date && key.EndsWith(date.ToString("yyyyMMdd"))) return SavedMatches;
+            return key.EndsWith(LiveBoardMatchDay.ToTehran(now).ToString("yyyyMMdd")) ? CurrentMatches : [];
+        }
         public Task SetStateAsync(string key, string value, CancellationToken ct = default) => Task.CompletedTask;
         public Task<List<LiveBoardCompetition>> GetCompetitionsAsync(CancellationToken ct = default) => Task.FromResult(new List<LiveBoardCompetition>());
         public Task<List<MatchDto>> GetMatchesAsync(CancellationToken ct = default) => Task.FromResult(new List<MatchDto>());

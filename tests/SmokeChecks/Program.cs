@@ -944,12 +944,22 @@ public class Program
             && liveSection.Contains(freshlyConfirmed.HomeTeam)
             && liveSection.Contains(freshlyConfirmed.AwayTeam)
             && !liveSection.Contains("<tg-emoji"), "Live matches center text inside a full-width native quote without team logos");
+        var animatedBoard = LiveBoardMessageFormatter.FormatSourceBoard([freshlyConfirmed], staleTime, staleTime,
+            15, new HashSet<int>(), animateLiveIndicator: true);
+        const string staticLiveHeading = "<p>🟢 <b>بازی‌های زنده</b></p>";
+        const string animatedLiveHeading = """<p><tg-emoji emoji-id="5927051870592835051">📝</tg-emoji> <b>بازی‌های زنده</b></p>""";
+        Check(animatedBoard == liveBoard.Replace(staticLiveHeading, animatedLiveHeading, StringComparison.Ordinal)
+            && animatedBoard.Contains(animatedLiveHeading, StringComparison.Ordinal),
+            "The animated green dot uses Telegram's matching alternative emoji and changes only the live section heading");
         Check(!LiveBoardBackgroundService.CanStartArchive([freshlyConfirmed], staleTime)
             && LiveBoardBackgroundService.CanStartArchive([archiveMatch], staleTime),
             "Archive jobs yield to live work");
         var finished = unchanged.Copy();
         finished.Status = MatchStatus.Finished;
         var finishedBoard = LiveBoardMessageFormatter.FormatSourceBoard([finished], staleTime, staleTime, 15, new HashSet<int>());
+        Check(LiveBoardMessageFormatter.FormatSourceBoard([finished], staleTime, staleTime,
+                15, new HashSet<int>(), animateLiveIndicator: true) == finishedBoard,
+            "The green indicator does not animate when no match is live");
         todaySection = finishedBoard.Split("<details><summary>📅 بازی‌های امروز", 2)[1].Split("</details>", 2)[0];
         Check(todaySection.Contains($"""{finished.HomeTeam} <b>""")
             && todaySection.Contains(finished.AwayTeam)
